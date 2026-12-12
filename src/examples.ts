@@ -163,6 +163,34 @@ function synergyMixedExample(): PlotExample {
   };
 }
 
+function synergyThreeMetalExample(): PlotExample {
+  const { normal } = rng(31);
+  const rows: Array<Array<string | number>> = [];
+  const doses = [1, 2, 5, 10, 20, 40, 80, 160, 320];
+  [
+    ["Cd", 25, 1.5],
+    ["Pb", 40, 1.3],
+    ["As", 15, 1.2],
+    ["Cd+Pb", 18, 1.4],
+    ["Cd+As", 45, 1.2],
+    ["Pb+As", 55, 1.1],
+    ["Cd+Pb+As", 60, 1.1],
+  ].forEach(([arm, midpoint, slope]) => {
+    doses.forEach((dose) => {
+      for (let index = 0; index < 3; index += 1) {
+        const affected = Math.min(0.99, Math.max(0.01, hill(dose, midpoint as number, slope as number) + normal(0, 0.03)));
+        rows.push([arm, dose, round((1 - affected) * 100, 2)]);
+      }
+    });
+  });
+  return {
+    name: "Cd, Pb and As: which metal drives antagonism",
+    description:
+      "Three metals alone plus every equal-ratio mixture (mixture dose = total dose). Cd+Pb is synergistic; every mixture containing As is antagonistic, so the panel points to As.",
+    text: table(["arm", "dose_uM", "viability"], rows),
+  };
+}
+
 function multivariateExample(): PlotExample {
   const { normal } = rng(18);
   const rows: Array<Array<string | number>> = [];
@@ -231,7 +259,7 @@ export function plotExamples(plotType: string): PlotExample[] {
       paired: [pairedExample()],
       xy: [xyExample()],
       dose: [doseExample()],
-      synergy: [synergyMixedExample()],
+      synergy: [synergyMixedExample(), synergyThreeMetalExample()],
       pca: [multivariate],
       heatmap: [multivariate],
       sets: [setsExample()],
