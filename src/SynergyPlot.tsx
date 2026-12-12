@@ -169,7 +169,7 @@ function DoseEffectPanel({
     samples(fit.minDose / 1.4, fit.maxDose * 1.4)
       .map((dose, index) => `${index ? "L" : "M"}${x(Math.log10(dose))},${y(predict(dose))}`)
       .join(" ");
-  const mixtureArm = arms.find((arm) => arm.kind === "mixture");
+  const mixtureArm = arms.find((arm) => arm.kind === "mixture" && arm.name === `${result.mixture.name} (mixture)`);
   const agentFits = result.agents.map((agent) => agent.fit);
   const expectedCurve = (() => {
     if (!mixtureArm?.fit) return "";
@@ -186,8 +186,8 @@ function DoseEffectPanel({
   })();
   const legendX = margin.left + 14;
   const legendEntries = [
-    ...arms.map((arm) => ({ label: arm.name, color: arm.color, dashed: false })),
-    { label: "Bliss expected (mixture)", color: "#111827", dashed: true },
+    ...arms.map((arm) => ({ label: arm.name, color: arm.color, dashed: arm.kind === "mixture" && arms.length > 3 })),
+    { label: `Bliss expected (${result.mixture.name})`, color: "#111827", dashed: true },
   ];
   return (
     <PanelFrame style={style} title="Dose–effect curves" xLabel={doseLabel} yLabel="Fraction affected">
@@ -208,7 +208,7 @@ function DoseEffectPanel({
       {arms.map((arm) => (
         <g key={arm.name}>
           {arm.fit ? (
-            <path d={curve(arm.fit, (dose) => faAtDose(arm.fit as MedianEffectFit, dose))} fill="none" stroke={arm.color} strokeWidth={2.4} />
+            <path d={curve(arm.fit, (dose) => faAtDose(arm.fit as MedianEffectFit, dose))} fill="none" stroke={arm.color} strokeWidth={2.4} strokeDasharray={arm.kind === "mixture" && arms.length > 3 ? "8 4" : undefined} />
           ) : null}
           {arm.points
             .filter((point) => point.dose > 0 && Number.isFinite(point.fa))
