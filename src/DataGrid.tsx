@@ -158,7 +158,17 @@ export function DataGrid({
       : lines.every((line) => line.includes(","))
         ? ","
         : "\t";
-    const block = lines.map((line) => line.split(delimiter).map((cell) => cell.trim()));
+    let block = lines.map((line) => line.split(delimiter).map((cell) => cell.trim()));
+    if (mode === "groups" && block.length > 1) {
+      // Drop text-only columns (e.g. sample_id) when pasting replicate data.
+      const width = Math.max(...block.map((row) => row.length));
+      const keep = Array.from({ length: width }, (_, col) => {
+        const values = block.slice(1).map((row) => row[col] ?? "").filter((value) => value !== "");
+        const numeric = values.filter((value) => Number.isFinite(Number(value))).length;
+        return !values.length || numeric / values.length >= 0.5;
+      });
+      block = block.map((row) => row.filter((_, col) => keep[col]));
+    }
     const next = grid.map((row) => [...row]);
     block.forEach((blockRow, dr) => {
       while (next.length <= r + dr) next.push([]);
