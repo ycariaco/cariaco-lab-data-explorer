@@ -45,6 +45,8 @@ import {
 } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { DataGrid, SAVED_DATA_KEY } from "./DataGrid";
+import { SynergyReport, type SynergyArm } from "./SynergyPlot";
+import { analyzeSynergy, fitMedianEffect, type SynergyResult } from "../lib/synergy";
 import {
   AnovaEffect,
   NormalityEngine,
@@ -83,6 +85,7 @@ type PlotType =
   | "paired"
   | "xy"
   | "dose"
+  | "synergy"
   | "pca"
   | "sets"
   | "heatmap"
@@ -2036,6 +2039,12 @@ export default function Home() {
   const [setMembershipVariable, setSetMembershipVariable] = useState("species");
   const [setPlotMode, setSetPlotMode] = useState<SetPlotMode>("auto");
   const [doseLogX, setDoseLogX] = useState(true);
+  const [synergyMixture, setSynergyMixture] = useState("");
+  const [synergyShares, setSynergyShares] = useState<Record<string, string>>({});
+  const [synergyEffect, setSynergyEffect] = useState<"viability" | "inhibition" | "fraction">(
+    "viability",
+  );
+  const [synergyFa, setSynergyFa] = useState(0.5);
   const [testChoice, setTestChoice] = useState<TestChoice>("auto");
   const [outlierMethod, setOutlierMethod] = useState<OutlierMethod>("mad");
   const [errorType, setErrorType] = useState<ErrorType>("sem");
@@ -2457,6 +2466,14 @@ export default function Home() {
         title: "Exploratory PCA",
         reason:
           "Variables are standardized before PCA. Inspect explained variance, scores, and loadings; PCA does not test group differences.",
+      };
+    }
+    if (plotType === "synergy") {
+      return {
+        test: "auto" as TestChoice,
+        title: "Mixture synergy and antagonism",
+        reason:
+          "Loewe additivity (combination index) and Bliss independence are estimated from median-effect fits of each metal and the fixed-ratio mixture. Confirm decisive claims with replicate experiments.",
       };
     }
     if (plotType === "dose") {
@@ -3012,6 +3029,62 @@ export default function Home() {
     }));
   }, [doseLogX, group, outcome, rows, xVariable]);
 
+  const synergyMixtureLevel = groupLevels.includes(synergyMixture)
+    ? synergyMixture
+    : (groupLevels.find((level) => /\+|&|mix|combo|combination/i.test(level)) ??
+      groupLevels[groupLevels.length - 1] ??
+      "");
+  const synergyData = useMemo(() => {
+    if (plotType !== "synergy" || group === "__none__") return null;
+    const toFa = (value: number) =>
+      synergyEffect === "viability"
+        ? 1 - value / 100
+        : synergyEffect === "inhibition"
+          ? value / 100
+          : value;
+    const pointsFor = (level: string) =>
+      rows
+        .filter((row) => row[group] === level && row[outcome] !== "")
+        .map((row) => ({ dose: parseDose(row[xVariable]), fa: toFa(Number(row[outcome])) }))
+        .filter((point) => Number.isFinite(point.dose) && Number.isFinite(point.fa) && point.dose > 0);
+    const agentLevels = groupLevels.filter((level) => level !== synergyMixtureLevel);
+    const agents = agentLevels.map((level) => {
+      const share = Number(synergyShares[level] ?? "1");
+      return { name: level, share: Number.isFinite(share) ? share : 0, points: pointsFor(level) };
+    });
+    const mixturePoints = pointsFor(synergyMixtureLevel);
+    const active = agents.filter((agent) => agent.share > 0);
+    if (group === xVariable) return { error: "Choose an arm column that is different from the dose column." } as const;
+    if (groupLevels.length < 3 || active.length < 2) {
+      return {
+        error:
+          "Needs a column with at least two single-metal arms plus one mixture arm (for example Cd, Pb and Cd+Pb), each with a dose column and a response.",
+      } as const;
+    }
+    const result = analyzeSynergy({ agents, mixture: { name: synergyMixtureLevel, points: mixturePoints } });
+    return { agents, mixturePoints, result } as const;
+  }, [plotType, group, rows, outcome, xVariable, synergyEffect, synergyShares, synergyMixtureLevel, groupLevels]);
+  const synergyArms: SynergyArm[] = useMemo(() => {
+    if (!synergyData || "error" in synergyData || "error" in synergyData.result) return [];
+    const result = synergyData.result as SynergyResult;
+    return [
+      ...result.agents.map((agent, index) => ({
+        name: agent.name,
+        kind: "agent" as const,
+        color: "",
+        points: synergyData.agents.find((entry) => entry.name === agent.name)?.points ?? [],
+        fit: agent.fit,
+      })),
+      {
+        name: `${result.mixture.name} (mixture)`,
+        kind: "mixture" as const,
+        color: "",
+        points: synergyData.mixturePoints,
+        fit: result.mixture.fit,
+      },
+    ];
+  }, [synergyData]);
+
   const doseZeroCount = useMemo(
     () =>
       plotType === "dose"
@@ -3044,7 +3117,9 @@ export default function Home() {
           ? relationshipGroups.map(([name]) => name)
           : plotType === "dose"
             ? doseSeries.map((entry) => entry.name)
-            : plotType === "pca"
+            : plotType === "synergy"
+              ? synergyArms.map((arm) => arm.name)
+              : plotType === "pca"
               ? pcaGroups
               : [];
   const colourContext =
@@ -3084,6 +3159,8 @@ export default function Home() {
           ? `${outcome} versus ${xVariable}`
           : plotType === "dose"
             ? `${outcome} dose–response by ${group === "__none__" ? "series" : group}`
+            : plotType === "synergy"
+              ? "Metal mixture synergy and antagonism"
             : plotType === "pca"
               ? "Principal component analysis"
               : plotType === "sets"
@@ -3377,6 +3454,17 @@ export default function Home() {
         doseColumns.find((column) => !numbers.includes(column));
       if (suggestedDose) setXVariable(suggestedDose);
     }
+    if (nextPlot === "synergy") {
+      const suggestedDose =
+        numbers.find((column) => /dose|concentration|conc|total/i.test(column)) ??
+        doseColumns.find((column) => !numbers.includes(column)) ??
+        numbers.find((column) => column !== outcome);
+      if (suggestedDose) setXVariable(suggestedDose);
+      if (group === "__none__" || group === xVariable || !categories.includes(group)) {
+        const arm = categories.find((column) => /arm|treat|metal|group|condition|compound|drug/i.test(column));
+        if (arm) setGroup(arm);
+      }
+    }
     if (nextPlot === "sets") {
       const suggestedItem = likelySetItemColumn(allColumns);
       const suggestedMembership = likelySetMembershipColumn(allColumns, suggestedItem);
@@ -3506,6 +3594,7 @@ export default function Home() {
     { type: "paired", label: "Paired", icon: Activity },
     { type: "xy", label: "XY & correlation", icon: Activity },
     { type: "dose", label: "Dose–response", icon: Activity },
+    { type: "synergy", label: "Synergy (mixtures)", icon: Sparkles },
     { type: "pca", label: "PCA", icon: Sparkles },
     { type: "sets", label: "Venn / UpSet", icon: Grid3X3 },
     { type: "heatmap", label: "Heatmap", icon: Grid3X3 },
@@ -3693,15 +3782,15 @@ export default function Home() {
                   </NativeSelect>
                 </label>
               ) : null}
-              {plotType === "xy" || plotType === "dose" ? (
+              {plotType === "xy" || plotType === "dose" || plotType === "synergy" ? (
                 <label className="grid gap-1.5 text-xs font-medium">
-                  {plotType === "dose" ? "Dose / concentration" : "X variable"}
+                  {plotType === "dose" || plotType === "synergy" ? "Dose / concentration" : "X variable"}
                   <NativeSelect
                     className="w-full"
                     value={xVariable}
                     onChange={(event) => setXVariable(event.target.value)}
                   >
-                    {(plotType === "dose" ? doseColumns : numbers).map((column) => (
+                    {(plotType === "dose" || plotType === "synergy" ? doseColumns : numbers).map((column) => (
                       <NativeSelectOption key={column} value={column}>
                         {column}
                       </NativeSelectOption>
@@ -3709,7 +3798,7 @@ export default function Home() {
                   </NativeSelect>
                 </label>
               ) : null}
-              {["columns", "grouped", "distribution", "paired", "xy", "dose", "pca"].includes(
+              {["columns", "grouped", "distribution", "paired", "xy", "dose", "synergy", "pca"].includes(
                 plotType,
               ) ? (
                 <label className="grid gap-1.5 text-xs font-medium">
@@ -3795,7 +3884,7 @@ export default function Home() {
                   ) : null}
                 </div>
               ) : null}
-              {["columns", "grouped", "distribution", "paired", "dose"].includes(plotType) &&
+              {["columns", "grouped", "distribution", "paired", "dose", "synergy"].includes(plotType) &&
               group !== "__none__" &&
               groupLevels.length >= 2 ? (
                 <div className="grid gap-1.5 text-xs">
@@ -3826,6 +3915,75 @@ export default function Home() {
                       ))}
                     </NativeSelect>
                   ) : null}
+                </div>
+              ) : null}
+              {plotType === "synergy" ? (
+                <div className="grid gap-2 text-xs">
+                  <label className="grid gap-1.5 font-medium">
+                    Effect in the data
+                    <NativeSelect
+                      className="w-full"
+                      aria-label="Effect type"
+                      value={synergyEffect}
+                      onChange={(event) =>
+                        setSynergyEffect(event.target.value as "viability" | "inhibition" | "fraction")
+                      }
+                    >
+                      <NativeSelectOption value="viability">Viability (% of control)</NativeSelectOption>
+                      <NativeSelectOption value="inhibition">Inhibition or kill (%)</NativeSelectOption>
+                      <NativeSelectOption value="fraction">Fraction affected (0–1)</NativeSelectOption>
+                    </NativeSelect>
+                  </label>
+                  <label className="grid gap-1.5 font-medium">
+                    Mixture arm
+                    <NativeSelect
+                      className="w-full"
+                      aria-label="Mixture arm"
+                      value={synergyMixtureLevel}
+                      onChange={(event) => setSynergyMixture(event.target.value)}
+                    >
+                      {groupLevels.map((level) => (
+                        <NativeSelectOption key={level} value={level}>
+                          {level}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  </label>
+                  <div className="grid gap-1.5">
+                    <span className="font-medium">Share of each metal in the mixture</span>
+                    {groupLevels
+                      .filter((level) => level !== synergyMixtureLevel)
+                      .map((level) => (
+                        <label key={level} className="flex items-center gap-2">
+                          <span className="min-w-0 flex-1 truncate">{level}</span>
+                          <Input
+                            className="h-8 w-20"
+                            inputMode="decimal"
+                            aria-label={`Share of ${level}`}
+                            value={synergyShares[level] ?? "1"}
+                            onChange={(event) =>
+                              setSynergyShares((current) => ({ ...current, [level]: event.target.value }))
+                            }
+                          />
+                        </label>
+                      ))}
+                    <p className="text-[11px] leading-relaxed text-muted-foreground">
+                      Use relative amounts, for example 1 and 2 for a 1:2 mixture, or 0 to leave a
+                      group out. Mixture doses are the <strong>total</strong> dose of the combined
+                      solution; single-metal doses are that metal alone.
+                    </p>
+                  </div>
+                  <label className="grid gap-1.5 font-medium">
+                    Effect level for the isobologram: Fa = {synergyFa}
+                    <input
+                      type="range"
+                      min={0.05}
+                      max={0.95}
+                      step={0.05}
+                      value={synergyFa}
+                      onChange={(event) => setSynergyFa(Number(event.target.value))}
+                    />
+                  </label>
                 </div>
               ) : null}
               {plotType === "dose" ? (
@@ -4863,6 +5021,10 @@ export default function Home() {
                     {plotType === "xy" && `${relationshipPoints.length} complete XY pairs`}
                     {plotType === "dose" &&
                       `${doseSeries.reduce((sum, entry) => sum + entry.points.length, 0)} observations across ${doseSeries.length} dose–response series`}
+                    {plotType === "synergy" &&
+                      (synergyData && !("error" in synergyData)
+                        ? `${synergyData.agents.reduce((sum, agent) => sum + agent.points.length, synergyData.mixturePoints.length)} observations across ${synergyData.agents.length} single-metal arms and 1 mixture`
+                        : "Metal mixture synergy and antagonism")}
                     {plotType === "pca" &&
                       `${pcaResult?.points.length ?? 0} complete samples across ${pcaColumns.length} selected variables`}
                     {plotType === "sets" && `Exact item overlaps from ${setMembershipVariable}`}
@@ -5334,6 +5496,36 @@ export default function Home() {
                   />
                 ) : null}
 
+                {plotType === "synergy" ? (
+                  !synergyData || "error" in synergyData || "error" in synergyData.result ? (
+                    <p className="mx-auto max-w-xl rounded-lg border border-dashed p-6 text-sm leading-relaxed text-muted-foreground">
+                      {!synergyData
+                        ? "Choose an arm column in Group or colour."
+                        : "error" in synergyData
+                          ? synergyData.error
+                          : (synergyData.result as { error: string }).error}
+                    </p>
+                  ) : (
+                    <SynergyReport
+                      result={synergyData.result}
+                      arms={synergyArms.map((arm, index) => ({
+                        ...arm,
+                        color: seriesColor(index, arm.name.replace(/ \(mixture\)$/, "")),
+                      }))}
+                      selectedFa={synergyFa}
+                      doseLabel={xVariable}
+                      style={{
+                        width: plotWidth,
+                        height: plotHeight,
+                        tickFontSize,
+                        axisTitleFontSize,
+                        pointSize,
+                        pointOpacity,
+                      }}
+                    />
+                  )
+                ) : null}
+
                 {plotType === "pca" ? (
                   <PcaPlot
                     result={pcaResult}
@@ -5648,7 +5840,7 @@ export default function Home() {
           </div>
 
           <div className="grid gap-5 lg:grid-cols-2">
-            {!(["heatmap", "volcano", "sets", "pca", "dose"] as PlotType[]).includes(
+            {!(["heatmap", "volcano", "sets", "pca", "dose", "synergy"] as PlotType[]).includes(
               plotType,
             ) ? (
               <>
@@ -5689,7 +5881,7 @@ export default function Home() {
                   <p className="text-sm text-muted-foreground">
                     Normality results and their interpretation are shown under Diagnostics.
                   </p>
-                ) : ["heatmap", "volcano", "sets", "pca", "dose"].includes(plotType) ? (
+                ) : ["heatmap", "volcano", "sets", "pca", "dose", "synergy"].includes(plotType) ? (
                   <p className="text-sm leading-relaxed text-muted-foreground">
                     {suggestion.reason}
                   </p>
