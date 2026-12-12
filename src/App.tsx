@@ -44,6 +44,10 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
+import { DataGrid, SAVED_DATA_KEY } from "./DataGrid";
+import { SynergyReport, type SynergyArm } from "./SynergyPlot";
+import { plotExample } from "./examples";
+import { analyzeSynergy, fitMedianEffect, type SynergyResult } from "../lib/synergy";
 import {
   AnovaEffect,
   NormalityEngine,
@@ -82,6 +86,7 @@ type PlotType =
   | "paired"
   | "xy"
   | "dose"
+  | "synergy"
   | "pca"
   | "sets"
   | "heatmap"
@@ -437,6 +442,42 @@ function rowsToTabDelimited(rows: DataRow[]) {
     headers.join("\t"),
     ...rows.map((row) => headers.map((header) => clean(row[header] ?? "")).join("\t")),
   ].join("\n");
+}
+
+/** Reads a dose from a number or a label such as "0.5% DMSO"; Vehicle/Control read as 0. */
+function parseDose(raw: string | undefined): number {
+  const text = (raw ?? "").trim();
+  if (text === "") return Number.NaN;
+  const direct = Number(text);
+  if (Number.isFinite(direct)) return direct;
+  const match = text.match(/[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?/);
+  if (match) return Number(match[0]);
+  return /^(vehicle|veh|control|ctrl|untreated|mock|naive|blank|none|no\s+\w+)/i.test(text)
+    ? 0
+    : Number.NaN;
+}
+
+/** Text columns whose labels carry a dose, e.g. Vehicle, 0.5% DMSO, 1% DMSO. */
+function doseLabelColumns(rows: DataRow[]) {
+  if (!rows.length) return [];
+  return Object.keys(rows[0]).filter((column) => {
+    const values = rows.map((row) => row[column]).filter((value) => value !== "");
+    if (!values.length) return false;
+    const parsed = values.map((value) => parseDose(value));
+    const finite = parsed.filter(Number.isFinite);
+    return finite.length / values.length >= 0.8 && new Set(finite).size >= 3;
+  });
+}
+
+function detectControlLevel(levels: string[]) {
+  return (
+    levels.find((level) =>
+      /^(vehicle|veh|control|ctrl|untreated|mock|naive|blank|dmso|none)\b/i.test(level.trim()),
+    ) ??
+    levels.find((level) => parseDose(level) === 0) ??
+    levels[0] ??
+    ""
+  );
 }
 
 function numericColumns(rows: DataRow[]) {
@@ -1819,7 +1860,7 @@ function ComparisonOverlay({
       {visible.map((comparison, index) => {
         const x1 = center(comparison.first);
         const x2 = center(comparison.second);
-        const y = 18 + index * 18;
+        const y = 18 + index * Math.max(18, fontSize + 6);
         const label = significanceLabel(comparison.adjustedP);
         return (
           <g key={comparisonKey(comparison)}>
@@ -1832,10 +1873,10 @@ function ComparisonOverlay({
               strokeLinejoin="round"
             />
             <rect
-              x={(x1 + x2) / 2 - Math.max(12, label.length * 4.3)}
-              y={y - 10}
-              width={Math.max(24, label.length * 8.6)}
-              height={14}
+              x={(x1 + x2) / 2 - Math.max(12, label.length * fontSize * 0.36)}
+              y={y - fontSize + 1}
+              width={Math.max(24, label.length * fontSize * 0.72)}
+              height={fontSize + 3}
               rx={3}
               fill="#ffffff"
             />
@@ -1843,7 +1884,7 @@ function ComparisonOverlay({
               x={(x1 + x2) / 2}
               y={y - 1}
               textAnchor="middle"
-              fontSize={Math.max(9, fontSize - 1)}
+              fontSize={fontSize}
               fontWeight={700}
               fill="#111827"
             >
@@ -1929,7 +1970,7 @@ function GroupedComparisonOverlay({
   return (
     <svg className="pointer-events-none absolute inset-x-0 top-0" width={width} height={96} aria-hidden="true">
       {visible.map(({ comparison, x1, x2 }, index) => {
-        const y = 17 + index * 16;
+        const y = 17 + index * Math.max(16, fontSize + 5);
         const label = significanceLabel(comparison.adjustedP);
         return (
           <g key={`${comparisonKey(comparison)}-${index}`}>
@@ -1942,10 +1983,10 @@ function GroupedComparisonOverlay({
               strokeLinejoin="round"
             />
             <rect
-              x={(x1 + x2) / 2 - Math.max(11, label.length * 4)}
-              y={y - 9}
-              width={Math.max(22, label.length * 8)}
-              height={13}
+              x={(x1 + x2) / 2 - Math.max(11, label.length * fontSize * 0.36)}
+              y={y - fontSize + 1}
+              width={Math.max(22, label.length * fontSize * 0.72)}
+              height={fontSize + 3}
               rx={3}
               fill="#ffffff"
             />
@@ -1953,7 +1994,7 @@ function GroupedComparisonOverlay({
               x={(x1 + x2) / 2}
               y={y - 1}
               textAnchor="middle"
-              fontSize={Math.max(8, fontSize - 2)}
+              fontSize={fontSize}
               fontWeight={700}
               fill="#111827"
             >
@@ -1967,7 +2008,9 @@ function GroupedComparisonOverlay({
 }
 
 export default function Home() {
-  const [rows, setRows] = useState<DataRow[]>(demoRows);
+  const [rawRows, setRows] = useState<DataRow[]>(demoRows);
+  const [normalizeToControl, setNormalizeToControl] = useState(false);
+  const [controlLevel, setControlLevel] = useState("");
   const [fileName, setFileName] = useState(demoDatasetName);
   const [dataText, setDataText] = useState(() => rowsToTabDelimited(demoRows));
   const [showDataEditor, setShowDataEditor] = useState(false);
@@ -1997,6 +2040,13 @@ export default function Home() {
   const [setMembershipVariable, setSetMembershipVariable] = useState("species");
   const [setPlotMode, setSetPlotMode] = useState<SetPlotMode>("auto");
   const [doseLogX, setDoseLogX] = useState(true);
+  const [synergyMixture, setSynergyMixture] = useState("");
+  const [synergyShares, setSynergyShares] = useState<Record<string, string>>({});
+  const [synergyEffect, setSynergyEffect] = useState<"viability" | "inhibition" | "fraction">(
+    "viability",
+  );
+  const [synergyFa, setSynergyFa] = useState(0.5);
+  const [pendingPlot, setPendingPlot] = useState<PlotType | null>(null);
   const [testChoice, setTestChoice] = useState<TestChoice>("auto");
   const [outlierMethod, setOutlierMethod] = useState<OutlierMethod>("mad");
   const [errorType, setErrorType] = useState<ErrorType>("sem");
@@ -2020,6 +2070,7 @@ export default function Home() {
   const [axisTitleFontSize, setAxisTitleFontSize] = useState(13);
   const [tickFontSize, setTickFontSize] = useState(12);
   const [legendFontSize, setLegendFontSize] = useState(11);
+  const [starFontSize, setStarFontSize] = useState(12);
   const [axisLineWidth, setAxisLineWidth] = useState(1);
   const [plotWidth, setPlotWidth] = useState(700);
   const [plotHeight, setPlotHeight] = useState(440);
@@ -2051,7 +2102,36 @@ export default function Home() {
   const fileInput = useRef<HTMLInputElement>(null);
   const figureRef = useRef<HTMLDivElement>(null);
 
+  const groupLevels = useMemo(
+    () =>
+      group === "__none__"
+        ? []
+        : [...new Set(rawRows.map((row) => row[group]).filter((value) => value))],
+    [group, rawRows],
+  );
+  // Optional "% of control mean" scaling of the outcome column; every plot reads these rows.
+  const normalizationActive = normalizeToControl && groupLevels.includes(controlLevel);
+  const rows = useMemo(() => {
+    if (!normalizationActive) return rawRows;
+    const controlValues = rawRows
+      .filter((row) => row[group] === controlLevel && row[outcome] !== "")
+      .map((row) => Number(row[outcome]))
+      .filter(Number.isFinite);
+    if (!controlValues.length) return rawRows;
+    const controlMean = controlValues.reduce((sum, value) => sum + value, 0) / controlValues.length;
+    if (!controlMean) return rawRows;
+    return rawRows.map((row) => {
+      const value = Number(row[outcome]);
+      return row[outcome] !== "" && Number.isFinite(value)
+        ? { ...row, [outcome]: String((value / controlMean) * 100) }
+        : row;
+    });
+  }, [normalizationActive, rawRows, group, controlLevel, outcome]);
   const allColumns = useMemo(() => Object.keys(rows[0] ?? {}), [rows]);
+  const doseColumns = useMemo(() => {
+    const labelled = doseLabelColumns(rows);
+    return [...numericColumns(rows), ...labelled.filter((column) => !numericColumns(rows).includes(column))];
+  }, [rows]);
   const numbers = useMemo(() => numericColumns(rows), [rows]);
   const categories = useMemo(() => categoricalColumns(rows), [rows]);
 
@@ -2389,6 +2469,14 @@ export default function Home() {
         title: "Exploratory PCA",
         reason:
           "Variables are standardized before PCA. Inspect explained variance, scores, and loadings; PCA does not test group differences.",
+      };
+    }
+    if (plotType === "synergy") {
+      return {
+        test: "auto" as TestChoice,
+        title: "Mixture synergy and antagonism",
+        reason:
+          "Loewe additivity (combination index) and Bliss independence are estimated from median-effect fits of each metal and the fixed-ratio mixture. Confirm decisive claims with replicate experiments.",
       };
     }
     if (plotType === "dose") {
@@ -2927,12 +3015,14 @@ export default function Home() {
 
   const doseSeries = useMemo(() => {
     const grouped = new Map<string, Array<{ x: number; y: number }>>();
+    // Grouping by the dose column itself would put every dose in its own series.
+    const seriesColumn = group === xVariable ? "__none__" : group;
     rows.forEach((row) => {
-      const rawX = Number(row[xVariable]);
-      const y = Number(row[outcome]);
+      const rawX = parseDose(row[xVariable]);
+      const y = row[outcome] === "" ? Number.NaN : Number(row[outcome]);
       if (!Number.isFinite(rawX) || !Number.isFinite(y) || (doseLogX && rawX <= 0)) return;
       const x = doseLogX ? Math.log10(rawX) : rawX;
-      const name = group === "__none__" ? "All samples" : row[group] || "Missing";
+      const name = seriesColumn === "__none__" ? "All samples" : row[seriesColumn] || "Missing";
       grouped.set(name, [...(grouped.get(name) ?? []), { x, y }]);
     });
     return [...grouped.entries()].map(([name, points]) => ({
@@ -2941,6 +3031,75 @@ export default function Home() {
       fit: fitFourParameterLogistic(points),
     }));
   }, [doseLogX, group, outcome, rows, xVariable]);
+
+  const synergyMixtureLevel = groupLevels.includes(synergyMixture)
+    ? synergyMixture
+    : (groupLevels.find((level) => /\+|&|mix|combo|combination/i.test(level)) ??
+      groupLevels[groupLevels.length - 1] ??
+      "");
+  const synergyData = useMemo(() => {
+    if (plotType !== "synergy" || group === "__none__") return null;
+    const toFa = (value: number) =>
+      synergyEffect === "viability"
+        ? 1 - value / 100
+        : synergyEffect === "inhibition"
+          ? value / 100
+          : value;
+    const pointsFor = (level: string) =>
+      rows
+        .filter((row) => row[group] === level && row[outcome] !== "")
+        .map((row) => ({ dose: parseDose(row[xVariable]), fa: toFa(Number(row[outcome])) }))
+        .filter((point) => Number.isFinite(point.dose) && Number.isFinite(point.fa) && point.dose > 0);
+    const agentLevels = groupLevels.filter((level) => level !== synergyMixtureLevel);
+    const agents = agentLevels.map((level) => {
+      const share = Number(synergyShares[level] ?? "1");
+      return { name: level, share: Number.isFinite(share) ? share : 0, points: pointsFor(level) };
+    });
+    const mixturePoints = pointsFor(synergyMixtureLevel);
+    const active = agents.filter((agent) => agent.share > 0);
+    if (group === xVariable) return { error: "Choose an arm column that is different from the dose column." } as const;
+    if (groupLevels.length < 3 || active.length < 2) {
+      return {
+        error:
+          "Needs a column with at least two single-metal arms plus one mixture arm (for example Cd, Pb and Cd+Pb), each with a dose column and a response.",
+      } as const;
+    }
+    const result = analyzeSynergy({ agents, mixture: { name: synergyMixtureLevel, points: mixturePoints } });
+    return { agents, mixturePoints, result } as const;
+  }, [plotType, group, rows, outcome, xVariable, synergyEffect, synergyShares, synergyMixtureLevel, groupLevels]);
+  const synergyArms: SynergyArm[] = useMemo(() => {
+    if (!synergyData || "error" in synergyData || "error" in synergyData.result) return [];
+    const result = synergyData.result as SynergyResult;
+    return [
+      ...result.agents.map((agent, index) => ({
+        name: agent.name,
+        kind: "agent" as const,
+        color: "",
+        points: synergyData.agents.find((entry) => entry.name === agent.name)?.points ?? [],
+        fit: agent.fit,
+      })),
+      {
+        name: `${result.mixture.name} (mixture)`,
+        kind: "mixture" as const,
+        color: "",
+        points: synergyData.mixturePoints,
+        fit: result.mixture.fit,
+      },
+    ];
+  }, [synergyData]);
+
+  const doseZeroCount = useMemo(
+    () =>
+      plotType === "dose"
+        ? rows.filter(
+            (row) =>
+              parseDose(row[xVariable]) === 0 &&
+              row[outcome] !== "" &&
+              Number.isFinite(Number(row[outcome])),
+          ).length
+        : 0,
+    [outcome, plotType, rows, xVariable],
+  );
 
   const pcaResult = useMemo(
     () => calculatePca(rows, pcaColumns.filter((column) => numbers.includes(column)), labelVariable, group),
@@ -2961,7 +3120,9 @@ export default function Home() {
           ? relationshipGroups.map(([name]) => name)
           : plotType === "dose"
             ? doseSeries.map((entry) => entry.name)
-            : plotType === "pca"
+            : plotType === "synergy"
+              ? synergyArms.map((arm) => arm.name)
+              : plotType === "pca"
               ? pcaGroups
               : [];
   const colourContext =
@@ -3001,6 +3162,8 @@ export default function Home() {
           ? `${outcome} versus ${xVariable}`
           : plotType === "dose"
             ? `${outcome} dose–response by ${group === "__none__" ? "series" : group}`
+            : plotType === "synergy"
+              ? "Metal mixture synergy and antagonism"
             : plotType === "pca"
               ? "Principal component analysis"
               : plotType === "sets"
@@ -3032,7 +3195,9 @@ export default function Home() {
         ? "PC2"
         : plotType === "sets"
           ? "Intersection size"
-          : outcome);
+          : normalizationActive
+            ? `${outcome} (% of ${controlLevel})`
+            : outcome);
   const descriptiveSummaries: Array<GroupSummary & { factor2?: string }> =
     plotType === "grouped" ? groupedSummaries : summaries;
   const axisLineStyle = { stroke: "#111827", strokeWidth: axisLineWidth };
@@ -3041,13 +3206,47 @@ export default function Home() {
     strokeWidth: Math.max(0.75, axisLineWidth),
   };
   const tickStyle = { fontSize: tickFontSize, fill: "#374151" };
+  // Category labels that would overlap are rotated 45° and the axis is given more room.
+  function categoryAxisFit(labels: string[]) {
+    const longest = Math.max(0, ...labels.map((label) => label.length));
+    const labelWidth = longest * tickFontSize * 0.6 + 8;
+    const slot = (plotWidth - 24 - 24 - 72) / Math.max(labels.length, 1);
+    if (labelWidth <= slot) return { rotate: false, height: 30, extraBottom: 0 };
+    const drop = Math.ceil(longest * tickFontSize * 0.6 * Math.SQRT1_2) + 14;
+    return { rotate: true, height: drop + 12, extraBottom: Math.max(0, drop - 14) };
+  }
   const axisLabelStyle = {
     fontSize: axisTitleFontSize,
     fill: "#111827",
     textAnchor: "middle" as const,
   };
 
+  // Restore data typed or pasted into the grid before the last refresh.
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(SAVED_DATA_KEY);
+      if (saved) handleDataText(saved);
+    } catch {
+      // Storage may be unavailable; start from the example data.
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (fileName !== "Live pasted data") return;
+    try {
+      localStorage.setItem(SAVED_DATA_KEY, dataText);
+    } catch {
+      // Storage full or blocked: the data simply is not saved.
+    }
+  }, [dataText, fileName]);
+
   function updateDataset(nextRows: DataRow[], nextName: string, syncEditor = true) {
+    try {
+      localStorage.removeItem(SAVED_DATA_KEY);
+    } catch {
+      // Ignore storage errors.
+    }
     const nextNumbers = numericColumns(nextRows);
     const nextCategories = categoricalColumns(nextRows);
     const nextColumns = Object.keys(nextRows[0] ?? {});
@@ -3226,6 +3425,26 @@ export default function Home() {
     if (fileInput.current) fileInput.current.value = "";
   }
 
+  function loadExample(type: PlotType) {
+    const example = plotExample(type);
+    if (!example) return;
+    updateDataset(parseDelimitedText(example.text), `Example: ${example.name}`);
+    setNormalizeToControl(false);
+    setSeriesColorOverrides({});
+    setSynergyMixture("");
+    setSynergyShares({});
+    setPendingPlot(type);
+    if (fileInput.current) fileInput.current.value = "";
+  }
+
+  // Runs after the example's columns are in state so the plot can pick sensible mappings.
+  useEffect(() => {
+    if (!pendingPlot) return;
+    choosePlot(pendingPlot);
+    setPendingPlot(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingPlot]);
+
   function choosePlot(nextPlot: PlotType) {
     setPlotType(nextPlot);
     if (nextPlot === "grouped" && factor2 === "__none__") {
@@ -3253,8 +3472,21 @@ export default function Home() {
       }
     }
     if (nextPlot === "dose") {
-      const suggestedDose = numbers.find((column) => /dose|concentration|conc|time/i.test(column));
+      const suggestedDose =
+        numbers.find((column) => /dose|concentration|conc|time/i.test(column)) ??
+        doseColumns.find((column) => !numbers.includes(column));
       if (suggestedDose) setXVariable(suggestedDose);
+    }
+    if (nextPlot === "synergy") {
+      const suggestedDose =
+        numbers.find((column) => /dose|concentration|conc|total/i.test(column)) ??
+        doseColumns.find((column) => !numbers.includes(column)) ??
+        numbers.find((column) => column !== outcome);
+      if (suggestedDose) setXVariable(suggestedDose);
+      if (group === "__none__" || group === xVariable || !categories.includes(group)) {
+        const arm = categories.find((column) => /arm|treat|metal|group|condition|compound|drug/i.test(column));
+        if (arm) setGroup(arm);
+      }
     }
     if (nextPlot === "sets") {
       const suggestedItem = likelySetItemColumn(allColumns);
@@ -3385,6 +3617,7 @@ export default function Home() {
     { type: "paired", label: "Paired", icon: Activity },
     { type: "xy", label: "XY & correlation", icon: Activity },
     { type: "dose", label: "Dose–response", icon: Activity },
+    { type: "synergy", label: "Synergy (mixtures)", icon: Sparkles },
     { type: "pca", label: "PCA", icon: Sparkles },
     { type: "sets", label: "Venn / UpSet", icon: Grid3X3 },
     { type: "heatmap", label: "Heatmap", icon: Grid3X3 },
@@ -3459,21 +3692,11 @@ export default function Home() {
                 onClick={() => setShowDataEditor((current) => !current)}
               >
                 <ClipboardPaste aria-hidden="true" />
-                {showDataEditor ? "Hide data editor" : "Paste or type data"}
+                {showDataEditor ? "Hide data table" : "Enter data in a table"}
               </Button>
               {showDataEditor ? (
-                <div className="space-y-2 rounded-lg border bg-muted/30 p-2.5">
-                  <p className="text-[11px] leading-relaxed text-muted-foreground">
-                    Paste directly from Excel or Google Sheets, including the header row. Plots and
-                    results update with every edit.
-                  </p>
-                  <Textarea
-                    aria-label="Live tabular data editor"
-                    className="min-h-56 resize-y bg-white font-mono text-[11px] leading-5"
-                    spellCheck={false}
-                    value={dataText}
-                    onChange={(event) => handleDataText(event.target.value)}
-                  />
+                <div className="rounded-lg border bg-muted/30 p-2.5">
+                  <DataGrid text={dataText} onTextChange={handleDataText} />
                 </div>
               ) : null}
               <details className="group rounded-lg border border-primary/15 bg-primary/[0.025]">
@@ -3565,6 +3788,22 @@ export default function Home() {
                   </Button>
                 ))}
               </div>
+              {plotExample(plotType) ? (
+                <div className="grid gap-1 rounded-lg border border-dashed p-2.5 text-xs">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="w-full justify-start"
+                    onClick={() => loadExample(plotType)}
+                  >
+                    <RefreshCcw aria-hidden="true" /> Load example data for this plot
+                  </Button>
+                  <p className="leading-relaxed text-muted-foreground">
+                    <strong>{plotExample(plotType)?.name}.</strong> {plotExample(plotType)?.description}{" "}
+                    Replaces the table with invented demonstration data.
+                  </p>
+                </div>
+              ) : null}
 
               {!["heatmap", "volcano", "sets", "pca"].includes(plotType) ? (
                 <label className="grid gap-1.5 text-xs font-medium">
@@ -3582,15 +3821,15 @@ export default function Home() {
                   </NativeSelect>
                 </label>
               ) : null}
-              {plotType === "xy" || plotType === "dose" ? (
+              {plotType === "xy" || plotType === "dose" || plotType === "synergy" ? (
                 <label className="grid gap-1.5 text-xs font-medium">
-                  {plotType === "dose" ? "Dose / concentration" : "X variable"}
+                  {plotType === "dose" || plotType === "synergy" ? "Dose / concentration" : "X variable"}
                   <NativeSelect
                     className="w-full"
                     value={xVariable}
                     onChange={(event) => setXVariable(event.target.value)}
                   >
-                    {numbers.map((column) => (
+                    {(plotType === "dose" || plotType === "synergy" ? doseColumns : numbers).map((column) => (
                       <NativeSelectOption key={column} value={column}>
                         {column}
                       </NativeSelectOption>
@@ -3598,7 +3837,7 @@ export default function Home() {
                   </NativeSelect>
                 </label>
               ) : null}
-              {["columns", "grouped", "distribution", "paired", "xy", "dose", "pca"].includes(
+              {["columns", "grouped", "distribution", "paired", "xy", "dose", "synergy", "pca"].includes(
                 plotType,
               ) ? (
                 <label className="grid gap-1.5 text-xs font-medium">
@@ -3684,14 +3923,131 @@ export default function Home() {
                   ) : null}
                 </div>
               ) : null}
+              {["columns", "grouped", "distribution", "paired", "dose", "synergy"].includes(plotType) &&
+              group !== "__none__" &&
+              groupLevels.length >= 2 ? (
+                <div className="grid gap-1.5 text-xs">
+                  <label className="flex items-center gap-2 font-medium">
+                    <Checkbox
+                      checked={normalizeToControl}
+                      onCheckedChange={(checked) => {
+                        const on = Boolean(checked);
+                        setNormalizeToControl(on);
+                        if (on && !groupLevels.includes(controlLevel)) {
+                          setControlLevel(detectControlLevel(groupLevels));
+                        }
+                      }}
+                    />
+                    Normalize to control (% of control mean)
+                  </label>
+                  {normalizeToControl ? (
+                    <NativeSelect
+                      className="w-full"
+                      aria-label="Control group"
+                      value={groupLevels.includes(controlLevel) ? controlLevel : ""}
+                      onChange={(event) => setControlLevel(event.target.value)}
+                    >
+                      {groupLevels.map((level) => (
+                        <NativeSelectOption key={level} value={level}>
+                          Control: {level}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  ) : null}
+                </div>
+              ) : null}
+              {plotType === "synergy" ? (
+                <div className="grid gap-2 text-xs">
+                  <label className="grid gap-1.5 font-medium">
+                    Effect in the data
+                    <NativeSelect
+                      className="w-full"
+                      aria-label="Effect type"
+                      value={synergyEffect}
+                      onChange={(event) =>
+                        setSynergyEffect(event.target.value as "viability" | "inhibition" | "fraction")
+                      }
+                    >
+                      <NativeSelectOption value="viability">Viability (% of control)</NativeSelectOption>
+                      <NativeSelectOption value="inhibition">Inhibition or kill (%)</NativeSelectOption>
+                      <NativeSelectOption value="fraction">Fraction affected (0–1)</NativeSelectOption>
+                    </NativeSelect>
+                  </label>
+                  <label className="grid gap-1.5 font-medium">
+                    Mixture arm
+                    <NativeSelect
+                      className="w-full"
+                      aria-label="Mixture arm"
+                      value={synergyMixtureLevel}
+                      onChange={(event) => setSynergyMixture(event.target.value)}
+                    >
+                      {groupLevels.map((level) => (
+                        <NativeSelectOption key={level} value={level}>
+                          {level}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  </label>
+                  <div className="grid gap-1.5">
+                    <span className="font-medium">Share of each metal in the mixture</span>
+                    {groupLevels
+                      .filter((level) => level !== synergyMixtureLevel)
+                      .map((level) => (
+                        <label key={level} className="flex items-center gap-2">
+                          <span className="min-w-0 flex-1 truncate">{level}</span>
+                          <Input
+                            className="h-8 w-20"
+                            inputMode="decimal"
+                            aria-label={`Share of ${level}`}
+                            value={synergyShares[level] ?? "1"}
+                            onChange={(event) =>
+                              setSynergyShares((current) => ({ ...current, [level]: event.target.value }))
+                            }
+                          />
+                        </label>
+                      ))}
+                    <p className="text-[11px] leading-relaxed text-muted-foreground">
+                      Use relative amounts, for example 1 and 2 for a 1:2 mixture, or 0 to leave a
+                      group out. Mixture doses are the <strong>total</strong> dose of the combined
+                      solution; single-metal doses are that metal alone.
+                    </p>
+                  </div>
+                  <label className="grid gap-1.5 font-medium">
+                    Effect level for the isobologram: Fa = {synergyFa}
+                    <input
+                      type="range"
+                      min={0.05}
+                      max={0.95}
+                      step={0.05}
+                      value={synergyFa}
+                      onChange={(event) => setSynergyFa(Number(event.target.value))}
+                    />
+                  </label>
+                </div>
+              ) : null}
               {plotType === "dose" ? (
-                <label className="flex items-center gap-2 text-xs font-medium">
-                  <Checkbox
-                    checked={doseLogX}
-                    onCheckedChange={(checked) => setDoseLogX(Boolean(checked))}
-                  />
-                  Fit using log₁₀ dose values
-                </label>
+                <div className="grid gap-1.5 text-xs">
+                  <label className="flex items-center gap-2 font-medium">
+                    <Checkbox
+                      checked={doseLogX}
+                      onCheckedChange={(checked) => setDoseLogX(Boolean(checked))}
+                    />
+                    Fit using log₁₀ dose values
+                  </label>
+                  {doseColumns.includes(xVariable) && !numbers.includes(xVariable) ? (
+                    <p className="text-[11px] leading-relaxed text-muted-foreground">
+                      Doses are read from the labels in <strong>{xVariable}</strong> (the first
+                      number in each label; Vehicle and Control count as 0). All labels must use
+                      the same unit.
+                    </p>
+                  ) : null}
+                  {doseLogX && doseZeroCount > 0 ? (
+                    <p className="text-[11px] leading-relaxed text-muted-foreground">
+                      {doseZeroCount} observations at dose 0 are not shown on the log scale. Turn
+                      this option off to include them.
+                    </p>
+                  ) : null}
+                </div>
               ) : null}
               {plotType === "pca" ? (
                 <>
@@ -4385,6 +4741,16 @@ export default function Home() {
                       onChange={(event) => setLegendFontSize(Number(event.target.value))}
                     />
                   </label>
+                  <label className="grid gap-1.5 text-xs font-medium">
+                    Significance marks * (px)
+                    <Input
+                      type="number"
+                      min={8}
+                      max={48}
+                      value={starFontSize}
+                      onChange={(event) => setStarFontSize(Number(event.target.value))}
+                    />
+                  </label>
                   <label className="col-span-2 grid gap-1.5 text-xs font-medium">
                     Axis line thickness (px)
                     <Input
@@ -4704,6 +5070,10 @@ export default function Home() {
                     {plotType === "xy" && `${relationshipPoints.length} complete XY pairs`}
                     {plotType === "dose" &&
                       `${doseSeries.reduce((sum, entry) => sum + entry.points.length, 0)} observations across ${doseSeries.length} dose–response series`}
+                    {plotType === "synergy" &&
+                      (synergyData && !("error" in synergyData)
+                        ? `${synergyData.agents.reduce((sum, agent) => sum + agent.points.length, synergyData.mixturePoints.length)} observations across ${synergyData.agents.length} single-metal arms and 1 mixture`
+                        : "Metal mixture synergy and antagonism")}
                     {plotType === "pca" &&
                       `${pcaResult?.points.length ?? 0} complete samples across ${pcaColumns.length} selected variables`}
                     {plotType === "sets" && `Exact item overlaps from ${setMembershipVariable}`}
@@ -4747,7 +5117,7 @@ export default function Home() {
                               ? 92
                               : 22,
                           right: 24,
-                          bottom: 52,
+                          bottom: 52 + categoryAxisFit(summaries.map((entry) => String(entry.group))).extraBottom,
                           left: 24,
                         }}
                       >
@@ -4756,6 +5126,9 @@ export default function Home() {
                         dataKey="group"
                         allowDuplicatedCategory={false}
                         interval={0}
+                        height={categoryAxisFit(summaries.map((entry) => String(entry.group))).height}
+                        angle={categoryAxisFit(summaries.map((entry) => String(entry.group))).rotate ? -45 : 0}
+                        textAnchor={categoryAxisFit(summaries.map((entry) => String(entry.group))).rotate ? "end" : "middle"}
                         tick={tickStyle}
                         axisLine={axisLineStyle}
                         tickLine={tickLineStyle}
@@ -4847,7 +5220,7 @@ export default function Home() {
                         comparisons={analysis.postHoc}
                         groups={summaries.map((summary) => summary.group)}
                         width={plotWidth}
-                        fontSize={tickFontSize}
+                        fontSize={starFontSize}
                         showNonSignificant={showNonSignificantAnnotations}
                       />
                     ) : null}
@@ -4878,7 +5251,7 @@ export default function Home() {
                                 ? 100
                                 : 22,
                             right: 24,
-                            bottom: 52,
+                            bottom: 52 + categoryAxisFit(groupedChartData.map((entry) => String(entry.group))).extraBottom,
                             left: 24,
                           }}
                         >
@@ -4887,6 +5260,9 @@ export default function Home() {
                           dataKey="group"
                           allowDuplicatedCategory={false}
                           interval={0}
+                          height={categoryAxisFit(groupedChartData.map((entry) => String(entry.group))).height}
+                          angle={categoryAxisFit(groupedChartData.map((entry) => String(entry.group))).rotate ? -45 : 0}
+                          textAnchor={categoryAxisFit(groupedChartData.map((entry) => String(entry.group))).rotate ? "end" : "middle"}
                           tick={tickStyle}
                           axisLine={axisLineStyle}
                           tickLine={tickLineStyle}
@@ -4997,7 +5373,7 @@ export default function Home() {
                           groupVariable={group}
                           seriesVariable={factor2}
                           width={plotWidth}
-                          fontSize={tickFontSize}
+                          fontSize={starFontSize}
                           showNonSignificant={showNonSignificantAnnotations}
                         />
                       ) : null}
@@ -5167,6 +5543,36 @@ export default function Home() {
                     tickFontSize={tickFontSize}
                     axisTitleFontSize={axisTitleFontSize}
                   />
+                ) : null}
+
+                {plotType === "synergy" ? (
+                  !synergyData || "error" in synergyData || "error" in synergyData.result ? (
+                    <p className="mx-auto max-w-xl rounded-lg border border-dashed p-6 text-sm leading-relaxed text-muted-foreground">
+                      {!synergyData
+                        ? "Choose an arm column in Group or colour."
+                        : "error" in synergyData
+                          ? synergyData.error
+                          : (synergyData.result as { error: string }).error}
+                    </p>
+                  ) : (
+                    <SynergyReport
+                      result={synergyData.result}
+                      arms={synergyArms.map((arm, index) => ({
+                        ...arm,
+                        color: seriesColor(index, arm.name.replace(/ \(mixture\)$/, "")),
+                      }))}
+                      selectedFa={synergyFa}
+                      doseLabel={xVariable}
+                      style={{
+                        width: plotWidth,
+                        height: plotHeight,
+                        tickFontSize,
+                        axisTitleFontSize,
+                        pointSize,
+                        pointOpacity,
+                      }}
+                    />
+                  )
                 ) : null}
 
                 {plotType === "pca" ? (
@@ -5483,7 +5889,7 @@ export default function Home() {
           </div>
 
           <div className="grid gap-5 lg:grid-cols-2">
-            {!(["heatmap", "volcano", "sets", "pca", "dose"] as PlotType[]).includes(
+            {!(["heatmap", "volcano", "sets", "pca", "dose", "synergy"] as PlotType[]).includes(
               plotType,
             ) ? (
               <>
@@ -5524,7 +5930,7 @@ export default function Home() {
                   <p className="text-sm text-muted-foreground">
                     Normality results and their interpretation are shown under Diagnostics.
                   </p>
-                ) : ["heatmap", "volcano", "sets", "pca", "dose"].includes(plotType) ? (
+                ) : ["heatmap", "volcano", "sets", "pca", "dose", "synergy"].includes(plotType) ? (
                   <p className="text-sm leading-relaxed text-muted-foreground">
                     {suggestion.reason}
                   </p>
