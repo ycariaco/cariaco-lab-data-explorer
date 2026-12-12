@@ -46,6 +46,7 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { DataGrid, SAVED_DATA_KEY } from "./DataGrid";
 import { SynergyReport, type SynergyArm } from "./SynergyPlot";
+import { plotExample } from "./examples";
 import { analyzeSynergy, fitMedianEffect, type SynergyResult } from "../lib/synergy";
 import {
   AnovaEffect,
@@ -2045,6 +2046,7 @@ export default function Home() {
     "viability",
   );
   const [synergyFa, setSynergyFa] = useState(0.5);
+  const [pendingPlot, setPendingPlot] = useState<PlotType | null>(null);
   const [testChoice, setTestChoice] = useState<TestChoice>("auto");
   const [outlierMethod, setOutlierMethod] = useState<OutlierMethod>("mad");
   const [errorType, setErrorType] = useState<ErrorType>("sem");
@@ -3422,6 +3424,26 @@ export default function Home() {
     if (fileInput.current) fileInput.current.value = "";
   }
 
+  function loadExample(type: PlotType) {
+    const example = plotExample(type);
+    if (!example) return;
+    updateDataset(parseDelimitedText(example.text), `Example: ${example.name}`);
+    setNormalizeToControl(false);
+    setSeriesColorOverrides({});
+    setSynergyMixture("");
+    setSynergyShares({});
+    setPendingPlot(type);
+    if (fileInput.current) fileInput.current.value = "";
+  }
+
+  // Runs after the example's columns are in state so the plot can pick sensible mappings.
+  useEffect(() => {
+    if (!pendingPlot) return;
+    choosePlot(pendingPlot);
+    setPendingPlot(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingPlot]);
+
   function choosePlot(nextPlot: PlotType) {
     setPlotType(nextPlot);
     if (nextPlot === "grouped" && factor2 === "__none__") {
@@ -3765,6 +3787,22 @@ export default function Home() {
                   </Button>
                 ))}
               </div>
+              {plotExample(plotType) ? (
+                <div className="grid gap-1 rounded-lg border border-dashed p-2.5 text-xs">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="w-full justify-start"
+                    onClick={() => loadExample(plotType)}
+                  >
+                    <RefreshCcw aria-hidden="true" /> Load example data for this plot
+                  </Button>
+                  <p className="leading-relaxed text-muted-foreground">
+                    <strong>{plotExample(plotType)?.name}.</strong> {plotExample(plotType)?.description}{" "}
+                    Replaces the table with invented demonstration data.
+                  </p>
+                </div>
+              ) : null}
 
               {!["heatmap", "volcano", "sets", "pca"].includes(plotType) ? (
                 <label className="grid gap-1.5 text-xs font-medium">
