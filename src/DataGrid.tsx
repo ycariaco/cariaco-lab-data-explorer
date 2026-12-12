@@ -68,10 +68,15 @@ function gridToLong(grid: Grid, groupName: string, valueName: string): string {
   const { lastCol } = usedExtent(grid);
   for (let c = 0; c <= lastCol; c += 1) {
     const name = cleanCell(grid[0]?.[c] ?? "") || `Group ${c + 1}`;
+    const values: string[] = [];
     for (let r = 1; r < grid.length; r += 1) {
       const value = cleanCell(grid[r][c] ?? "");
-      if (value !== "") lines.push(`${name}\t${value}`);
+      if (value !== "") values.push(value);
     }
+    // Skip text-only columns such as a pasted sample_id column.
+    const numeric = values.filter((value) => Number.isFinite(Number(value))).length;
+    if (values.length && numeric / values.length < 0.5) continue;
+    values.forEach((value) => lines.push(`${name}\t${value}`));
   }
   if (!lines.length) return "";
   return [`${cleanCell(groupName) || "group"}\t${cleanCell(valueName) || "value"}`, ...lines].join(
