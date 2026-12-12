@@ -139,30 +139,6 @@ function doseExample(): PlotExample {
   };
 }
 
-function synergyExample(): PlotExample {
-  const { normal } = rng(17);
-  const rows: Array<Array<string | number>> = [];
-  const doses = [1, 2, 5, 10, 20, 40, 80];
-  [
-    ["Cd", 25, 1.5],
-    ["Pb", 40, 1.3],
-    ["Cd+Pb", 14, 1.5],
-  ].forEach(([arm, midpoint, slope]) => {
-    doses.forEach((dose) => {
-      for (let index = 0; index < 3; index += 1) {
-        const affected = Math.min(0.99, Math.max(0.01, hill(dose, midpoint as number, slope as number) + normal(0, 0.03)));
-        rows.push([arm, dose, round((1 - affected) * 100, 2)]);
-      }
-    });
-  });
-  return {
-    name: "Cd + Pb fixed-ratio mixture",
-    description:
-      "Cd and Pb alone plus a 1:1 mixture (total dose), 7 doses in triplicate. Built to show synergy.",
-    text: table(["arm", "dose_uM", "viability"], rows),
-  };
-}
-
 function synergyMixedExample(): PlotExample {
   const { normal } = rng(20);
   const rows: Array<Array<string | number>> = [];
@@ -255,7 +231,7 @@ export function plotExamples(plotType: string): PlotExample[] {
       paired: [pairedExample()],
       xy: [xyExample()],
       dose: [doseExample()],
-      synergy: [synergyExample(), synergyMixedExample()],
+      synergy: [synergyMixedExample()],
       pca: [multivariate],
       heatmap: [multivariate],
       sets: [setsExample()],

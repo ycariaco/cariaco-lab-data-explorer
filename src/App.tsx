@@ -45,7 +45,7 @@ import {
 } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { DataGrid, SAVED_DATA_KEY } from "./DataGrid";
-import { SynergyReport, type SynergyArm } from "./SynergyPlot";
+import { SynergyReport, SynergyOverview, type SynergyArm, type SynergyAnalysis } from "./SynergyPlot";
 import { plotExamples } from "./examples";
 import { analyzeSynergy, fitMedianEffect, type SynergyResult } from "../lib/synergy";
 import {
@@ -1897,6 +1897,16 @@ function ComparisonOverlay({
   );
 }
 
+// Mirrors the grouped chart: plot area starts at left 96px (24 margin + 72 axis), ends 24px from the right,
+// barCategoryGap is 20% (on each side of a category), barGap is 3px. Bars are capped at 72px but stay centred
+// in their slot, so the spacing is based on the uncapped slot width.
+function groupedBarSpacing(width: number, groupCount: number, seriesCount: number) {
+  const categoryWidth = (width - 96 - 24) / Math.max(1, groupCount);
+  const series = Math.max(1, seriesCount);
+  const slotWidth = (categoryWidth * 0.6 - 3 * (series - 1)) / series;
+  return Math.max(1, slotWidth) + 3;
+}
+
 function GroupedComparisonOverlay({
   comparisons,
   groups,
@@ -1919,7 +1929,7 @@ function GroupedComparisonOverlay({
   const left = 96;
   const right = 24;
   const categoryWidth = (width - left - right) / Math.max(1, groups.length);
-  const seriesSpacing = Math.min(34, 86 / Math.max(1, series.length));
+  const seriesSpacing = groupedBarSpacing(width, groups.length, series.length);
   const categoryCenter = (name: string) =>
     left + (groups.indexOf(name) + 0.5) * categoryWidth;
   const seriesOffset = (name: string) =>
@@ -3032,11 +3042,14 @@ export default function Home() {
     }));
   }, [doseLogX, group, outcome, rows, xVariable]);
 
+  const isMixtureName = (level: string) => /\+|&|mix|combo|combination/i.test(level);
   const synergyMixtureLevel = groupLevels.includes(synergyMixture)
     ? synergyMixture
-    : (groupLevels.find((level) => /\+|&|mix|combo|combination/i.test(level)) ??
-      groupLevels[groupLevels.length - 1] ??
-      "");
+    : (groupLevels.find(isMixtureName) ?? groupLevels[groupLevels.length - 1] ?? "");
+  const synergyMixtureLevels = groupLevels.filter(
+    (level) => level === synergyMixtureLevel || isMixtureName(level),
+  );
+  const synergyAgentLevels = groupLevels.filter((level) => !synergyMixtureLevels.includes(level));
   const synergyData = useMemo(() => {
     if (plotType !== "synergy" || group === "__none__") return null;
     const toFa = (value: number) =>
@@ -3050,23 +3063,47 @@ export default function Home() {
         .filter((row) => row[group] === level && row[outcome] !== "")
         .map((row) => ({ dose: parseDose(row[xVariable]), fa: toFa(Number(row[outcome])) }))
         .filter((point) => Number.isFinite(point.dose) && Number.isFinite(point.fa) && point.dose > 0);
-    const agentLevels = groupLevels.filter((level) => level !== synergyMixtureLevel);
-    const agents = agentLevels.map((level) => {
+    const allAgents = synergyAgentLevels.map((level) => {
       const share = Number(synergyShares[level] ?? "1");
       return { name: level, share: Number.isFinite(share) ? share : 0, points: pointsFor(level) };
     });
-    const mixturePoints = pointsFor(synergyMixtureLevel);
-    const active = agents.filter((agent) => agent.share > 0);
     if (group === xVariable) return { error: "Choose an arm column that is different from the dose column." } as const;
-    if (groupLevels.length < 3 || active.length < 2) {
+    if (groupLevels.length < 3 || allAgents.filter((agent) => agent.share > 0).length < 2) {
       return {
         error:
           "Needs a column with at least two single-metal arms plus one mixture arm (for example Cd, Pb and Cd+Pb), each with a dose column and a response.",
       } as const;
     }
-    const result = analyzeSynergy({ agents, mixture: { name: synergyMixtureLevel, points: mixturePoints } });
-    return { agents, mixturePoints, result } as const;
-  }, [plotType, group, rows, outcome, xVariable, synergyEffect, synergyShares, synergyMixtureLevel, groupLevels]);
+    // A mixture named "Cd+Pb" contains the single agents whose names appear in it; otherwise all agents are used.
+    const agentsOf = (level: string) => {
+      const tokens = level.split(/\s*(?:\+|&|,|\/|\band\b)\s*/i).map((token) => token.trim().toLowerCase());
+      const named = allAgents.filter((agent) => tokens.includes(agent.name.trim().toLowerCase()));
+      return named.filter((agent) => agent.share > 0).length >= 2 ? named : allAgents;
+    };
+    const analyse = (level: string) => {
+      const agents = agentsOf(level);
+      const mixturePoints = pointsFor(level);
+      return {
+        level,
+        agents,
+        mixturePoints,
+        result: analyzeSynergy({ agents, mixture: { name: level, points: mixturePoints } }),
+      };
+    };
+    const primary = analyse(synergyMixtureLevel);
+    const all = synergyMixtureLevels.map((level) => (level === synergyMixtureLevel ? primary : analyse(level)));
+    return { agents: primary.agents, mixturePoints: primary.mixturePoints, result: primary.result, all } as const;
+  }, [plotType, group, rows, outcome, xVariable, synergyEffect, synergyShares, synergyMixtureLevel, synergyMixtureLevels, synergyAgentLevels, groupLevels]);
+  const synergyAnalyses: SynergyAnalysis[] = useMemo(() => {
+    if (!synergyData || "error" in synergyData) return [];
+    return synergyData.all
+      .filter((entry) => !("error" in entry.result))
+      .map((entry) => ({
+        name: entry.level,
+        metals: entry.agents.filter((agent) => agent.share > 0).map((agent) => agent.name),
+        result: entry.result as SynergyResult,
+      }));
+  }, [synergyData]);
   const synergyArms: SynergyArm[] = useMemo(() => {
     if (!synergyData || "error" in synergyData || "error" in synergyData.result) return [];
     const result = synergyData.result as SynergyResult;
@@ -3995,7 +4032,7 @@ export default function Home() {
                   <div className="grid gap-1.5">
                     <span className="font-medium">Share of each metal in the mixture</span>
                     {groupLevels
-                      .filter((level) => level !== synergyMixtureLevel)
+                      .filter((level) => synergyAgentLevels.includes(level))
                       .map((level) => (
                         <label key={level} className="flex items-center gap-2">
                           <span className="min-w-0 flex-1 truncate">{level}</span>
@@ -4524,7 +4561,9 @@ export default function Home() {
                       </label>
                     ) : null}
                     <p className="pl-6 text-[10px] leading-relaxed text-muted-foreground">
-                      Only the first few selected comparisons are shown to keep the figure readable.
+                      At most five comparisons are drawn (the shortest brackets first) to keep the figure
+                      readable. To choose which ones, open the statistics options, set "Comparisons to
+                      calculate" to "Only selected comparisons" and tick the pairs.
                     </p>
                   </div>
                 ) : null}
@@ -5331,7 +5370,7 @@ export default function Home() {
                         ))}
                         {showPoints
                           ? groupedPointsByFactor.map(({ factorName, seriesIndex, points }) => {
-                              const spacing = Math.min(34, 86 / Math.max(1, factor2Levels.length));
+                              const spacing = groupedBarSpacing(plotWidth, groupedLevels.length, factor2Levels.length);
                               const seriesOffset =
                                 (seriesIndex - (factor2Levels.length - 1) / 2) * spacing;
                               return (
@@ -5559,6 +5598,10 @@ export default function Home() {
                           : (synergyData.result as { error: string }).error}
                     </p>
                   ) : (
+                    <>
+                    {synergyAnalyses.length >= 2 ? (
+                      <SynergyOverview analyses={synergyAnalyses} selectedFa={synergyFa} />
+                    ) : null}
                     <SynergyReport
                       result={synergyData.result}
                       arms={synergyArms.map((arm, index) => ({
@@ -5576,6 +5619,7 @@ export default function Home() {
                         pointOpacity,
                       }}
                     />
+                    </>
                   )
                 ) : null}
 

@@ -319,3 +319,80 @@ export function analyzeSynergy(
   });
   return { ...point, ci, bliss, iterations, usableIterations: usable };
 }
+
+export type InteractionStatus = "synergy" | "antagonism" | "additive" | "unknown";
+
+/** Synergy or antagonism is called only when the bootstrap interval excludes CI = 1. */
+export function interactionStatus(
+  row: { ci: number; lo: number; hi: number } | undefined,
+): InteractionStatus {
+  if (!row || !Number.isFinite(row.ci)) return "unknown";
+  if (Number.isFinite(row.hi) && row.hi < 1) return "synergy";
+  if (Number.isFinite(row.lo) && row.lo > 1) return "antagonism";
+  return "additive";
+}
+
+export function nearestCiRow(result: SynergyResult, fa: number): CiRow {
+  return result.ci.reduce((best, candidate) =>
+    Math.abs(candidate.fa - fa) < Math.abs(best.fa - fa) ? candidate : best,
+  );
+}
+
+export type MixtureInteraction = {
+  name: string;
+  metals: string[];
+  status: InteractionStatus;
+  ci: number;
+};
+
+export type InteractionAttribution = {
+  antagonistic: string[];
+  synergistic: string[];
+  additive: string[];
+  /** Metals present in every antagonistic mixture. */
+  common: string[];
+  /** Common metals that appear in no mixture that is not antagonistic. */
+  exclusive: string[];
+  metals: Array<{
+    metal: string;
+    mixtures: number;
+    antagonistic: number;
+    synergistic: number;
+    meanLogCi: number;
+  }>;
+};
+
+/**
+ * Looks across several mixtures for the metals that the antagonistic (or synergistic) ones have
+ * in common. This is an inference from which combinations were tested, not a causal estimate.
+ */
+export function attributeInteraction(items: MixtureInteraction[]): InteractionAttribution {
+  const known = items.filter((item) => item.status !== "unknown");
+  const names = (status: InteractionStatus) =>
+    known.filter((item) => item.status === status).map((item) => item.name);
+  const antagonistic = known.filter((item) => item.status === "antagonism");
+  const others = known.filter((item) => item.status !== "antagonism");
+  const allMetals = [...new Set(known.flatMap((item) => item.metals))];
+  const common = antagonistic.length
+    ? allMetals.filter((metal) => antagonistic.every((item) => item.metals.includes(metal)))
+    : [];
+  const exclusive = common.filter((metal) => !others.some((item) => item.metals.includes(metal)));
+  return {
+    antagonistic: names("antagonism"),
+    synergistic: names("synergy"),
+    additive: names("additive"),
+    common,
+    exclusive,
+    metals: allMetals.map((metal) => {
+      const containing = known.filter((item) => item.metals.includes(metal));
+      const logs = containing.map((item) => Math.log10(item.ci)).filter(Number.isFinite);
+      return {
+        metal,
+        mixtures: containing.length,
+        antagonistic: containing.filter((item) => item.status === "antagonism").length,
+        synergistic: containing.filter((item) => item.status === "synergy").length,
+        meanLogCi: logs.length ? logs.reduce((sum, value) => sum + value, 0) / logs.length : Number.NaN,
+      };
+    }),
+  };
+}
