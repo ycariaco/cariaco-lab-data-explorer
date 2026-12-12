@@ -440,6 +440,42 @@ function rowsToTabDelimited(rows: DataRow[]) {
   ].join("\n");
 }
 
+/** Reads a dose from a number or a label such as "0.5% DMSO"; Vehicle/Control read as 0. */
+function parseDose(raw: string | undefined): number {
+  const text = (raw ?? "").trim();
+  if (text === "") return Number.NaN;
+  const direct = Number(text);
+  if (Number.isFinite(direct)) return direct;
+  const match = text.match(/[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?/);
+  if (match) return Number(match[0]);
+  return /^(vehicle|veh|control|ctrl|untreated|mock|naive|blank|none|no\s+\w+)/i.test(text)
+    ? 0
+    : Number.NaN;
+}
+
+/** Text columns whose labels carry a dose, e.g. Vehicle, 0.5% DMSO, 1% DMSO. */
+function doseLabelColumns(rows: DataRow[]) {
+  if (!rows.length) return [];
+  return Object.keys(rows[0]).filter((column) => {
+    const values = rows.map((row) => row[column]).filter((value) => value !== "");
+    if (!values.length) return false;
+    const parsed = values.map((value) => parseDose(value));
+    const finite = parsed.filter(Number.isFinite);
+    return finite.length / values.length >= 0.8 && new Set(finite).size >= 3;
+  });
+}
+
+function detectControlLevel(levels: string[]) {
+  return (
+    levels.find((level) =>
+      /^(vehicle|veh|control|ctrl|untreated|mock|naive|blank|dmso|none)\b/i.test(level.trim()),
+    ) ??
+    levels.find((level) => parseDose(level) === 0) ??
+    levels[0] ??
+    ""
+  );
+}
+
 function numericColumns(rows: DataRow[]) {
   if (!rows.length) return [];
   return Object.keys(rows[0]).filter((column) => {
@@ -1968,7 +2004,9 @@ function GroupedComparisonOverlay({
 }
 
 export default function Home() {
-  const [rows, setRows] = useState<DataRow[]>(demoRows);
+  const [rawRows, setRows] = useState<DataRow[]>(demoRows);
+  const [normalizeToControl, setNormalizeToControl] = useState(false);
+  const [controlLevel, setControlLevel] = useState("");
   const [fileName, setFileName] = useState(demoDatasetName);
   const [dataText, setDataText] = useState(() => rowsToTabDelimited(demoRows));
   const [showDataEditor, setShowDataEditor] = useState(false);
@@ -2052,7 +2090,36 @@ export default function Home() {
   const fileInput = useRef<HTMLInputElement>(null);
   const figureRef = useRef<HTMLDivElement>(null);
 
+  const groupLevels = useMemo(
+    () =>
+      group === "__none__"
+        ? []
+        : [...new Set(rawRows.map((row) => row[group]).filter((value) => value))],
+    [group, rawRows],
+  );
+  // Optional "% of control mean" scaling of the outcome column; every plot reads these rows.
+  const normalizationActive = normalizeToControl && groupLevels.includes(controlLevel);
+  const rows = useMemo(() => {
+    if (!normalizationActive) return rawRows;
+    const controlValues = rawRows
+      .filter((row) => row[group] === controlLevel && row[outcome] !== "")
+      .map((row) => Number(row[outcome]))
+      .filter(Number.isFinite);
+    if (!controlValues.length) return rawRows;
+    const controlMean = controlValues.reduce((sum, value) => sum + value, 0) / controlValues.length;
+    if (!controlMean) return rawRows;
+    return rawRows.map((row) => {
+      const value = Number(row[outcome]);
+      return row[outcome] !== "" && Number.isFinite(value)
+        ? { ...row, [outcome]: String((value / controlMean) * 100) }
+        : row;
+    });
+  }, [normalizationActive, rawRows, group, controlLevel, outcome]);
   const allColumns = useMemo(() => Object.keys(rows[0] ?? {}), [rows]);
+  const doseColumns = useMemo(() => {
+    const labelled = doseLabelColumns(rows);
+    return [...numericColumns(rows), ...labelled.filter((column) => !numericColumns(rows).includes(column))];
+  }, [rows]);
   const numbers = useMemo(() => numericColumns(rows), [rows]);
   const categories = useMemo(() => categoricalColumns(rows), [rows]);
 
@@ -2928,12 +2995,14 @@ export default function Home() {
 
   const doseSeries = useMemo(() => {
     const grouped = new Map<string, Array<{ x: number; y: number }>>();
+    // Grouping by the dose column itself would put every dose in its own series.
+    const seriesColumn = group === xVariable ? "__none__" : group;
     rows.forEach((row) => {
-      const rawX = Number(row[xVariable]);
-      const y = Number(row[outcome]);
+      const rawX = parseDose(row[xVariable]);
+      const y = row[outcome] === "" ? Number.NaN : Number(row[outcome]);
       if (!Number.isFinite(rawX) || !Number.isFinite(y) || (doseLogX && rawX <= 0)) return;
       const x = doseLogX ? Math.log10(rawX) : rawX;
-      const name = group === "__none__" ? "All samples" : row[group] || "Missing";
+      const name = seriesColumn === "__none__" ? "All samples" : row[seriesColumn] || "Missing";
       grouped.set(name, [...(grouped.get(name) ?? []), { x, y }]);
     });
     return [...grouped.entries()].map(([name, points]) => ({
@@ -2942,6 +3011,19 @@ export default function Home() {
       fit: fitFourParameterLogistic(points),
     }));
   }, [doseLogX, group, outcome, rows, xVariable]);
+
+  const doseZeroCount = useMemo(
+    () =>
+      plotType === "dose"
+        ? rows.filter(
+            (row) =>
+              parseDose(row[xVariable]) === 0 &&
+              row[outcome] !== "" &&
+              Number.isFinite(Number(row[outcome])),
+          ).length
+        : 0,
+    [outcome, plotType, rows, xVariable],
+  );
 
   const pcaResult = useMemo(
     () => calculatePca(rows, pcaColumns.filter((column) => numbers.includes(column)), labelVariable, group),
@@ -3033,7 +3115,9 @@ export default function Home() {
         ? "PC2"
         : plotType === "sets"
           ? "Intersection size"
-          : outcome);
+          : normalizationActive
+            ? `${outcome} (% of ${controlLevel})`
+            : outcome);
   const descriptiveSummaries: Array<GroupSummary & { factor2?: string }> =
     plotType === "grouped" ? groupedSummaries : summaries;
   const axisLineStyle = { stroke: "#111827", strokeWidth: axisLineWidth };
@@ -3288,7 +3372,9 @@ export default function Home() {
       }
     }
     if (nextPlot === "dose") {
-      const suggestedDose = numbers.find((column) => /dose|concentration|conc|time/i.test(column));
+      const suggestedDose =
+        numbers.find((column) => /dose|concentration|conc|time/i.test(column)) ??
+        doseColumns.find((column) => !numbers.includes(column));
       if (suggestedDose) setXVariable(suggestedDose);
     }
     if (nextPlot === "sets") {
@@ -3615,7 +3701,7 @@ export default function Home() {
                     value={xVariable}
                     onChange={(event) => setXVariable(event.target.value)}
                   >
-                    {numbers.map((column) => (
+                    {(plotType === "dose" ? doseColumns : numbers).map((column) => (
                       <NativeSelectOption key={column} value={column}>
                         {column}
                       </NativeSelectOption>
@@ -3709,14 +3795,62 @@ export default function Home() {
                   ) : null}
                 </div>
               ) : null}
+              {["columns", "grouped", "distribution", "paired", "dose"].includes(plotType) &&
+              group !== "__none__" &&
+              groupLevels.length >= 2 ? (
+                <div className="grid gap-1.5 text-xs">
+                  <label className="flex items-center gap-2 font-medium">
+                    <Checkbox
+                      checked={normalizeToControl}
+                      onCheckedChange={(checked) => {
+                        const on = Boolean(checked);
+                        setNormalizeToControl(on);
+                        if (on && !groupLevels.includes(controlLevel)) {
+                          setControlLevel(detectControlLevel(groupLevels));
+                        }
+                      }}
+                    />
+                    Normalize to control (% of control mean)
+                  </label>
+                  {normalizeToControl ? (
+                    <NativeSelect
+                      className="w-full"
+                      aria-label="Control group"
+                      value={groupLevels.includes(controlLevel) ? controlLevel : ""}
+                      onChange={(event) => setControlLevel(event.target.value)}
+                    >
+                      {groupLevels.map((level) => (
+                        <NativeSelectOption key={level} value={level}>
+                          Control: {level}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  ) : null}
+                </div>
+              ) : null}
               {plotType === "dose" ? (
-                <label className="flex items-center gap-2 text-xs font-medium">
-                  <Checkbox
-                    checked={doseLogX}
-                    onCheckedChange={(checked) => setDoseLogX(Boolean(checked))}
-                  />
-                  Fit using log₁₀ dose values
-                </label>
+                <div className="grid gap-1.5 text-xs">
+                  <label className="flex items-center gap-2 font-medium">
+                    <Checkbox
+                      checked={doseLogX}
+                      onCheckedChange={(checked) => setDoseLogX(Boolean(checked))}
+                    />
+                    Fit using log₁₀ dose values
+                  </label>
+                  {doseColumns.includes(xVariable) && !numbers.includes(xVariable) ? (
+                    <p className="text-[11px] leading-relaxed text-muted-foreground">
+                      Doses are read from the labels in <strong>{xVariable}</strong> (the first
+                      number in each label; Vehicle and Control count as 0). All labels must use
+                      the same unit.
+                    </p>
+                  ) : null}
+                  {doseLogX && doseZeroCount > 0 ? (
+                    <p className="text-[11px] leading-relaxed text-muted-foreground">
+                      {doseZeroCount} observations at dose 0 are not shown on the log scale. Turn
+                      this option off to include them.
+                    </p>
+                  ) : null}
+                </div>
               ) : null}
               {plotType === "pca" ? (
                 <>
