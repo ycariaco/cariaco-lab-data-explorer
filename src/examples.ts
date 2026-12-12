@@ -163,6 +163,30 @@ function synergyExample(): PlotExample {
   };
 }
 
+function synergyMixedExample(): PlotExample {
+  const { normal } = rng(20);
+  const rows: Array<Array<string | number>> = [];
+  const doses = [1, 2, 5, 10, 20, 40, 80, 160, 320];
+  [
+    ["Cd", 25, 1.5],
+    ["Pb", 40, 1.3],
+    ["Cd+Pb", 22, 0.8],
+  ].forEach(([arm, midpoint, slope]) => {
+    doses.forEach((dose) => {
+      for (let index = 0; index < 3; index += 1) {
+        const affected = Math.min(0.99, Math.max(0.01, hill(dose, midpoint as number, slope as number) + normal(0, 0.03)));
+        rows.push([arm, dose, round((1 - affected) * 100, 2)]);
+      }
+    });
+  });
+  return {
+    name: "Cd + Pb: synergy and antagonism",
+    description:
+      "Same design, but the mixture curve is shallower: synergistic at low effect levels (CI below 1), antagonistic at high ones (CI above 1).",
+    text: table(["arm", "dose_uM", "viability"], rows),
+  };
+}
+
 function multivariateExample(): PlotExample {
   const { normal } = rng(18);
   const rows: Array<Array<string | number>> = [];
@@ -219,24 +243,24 @@ function volcanoExample(): PlotExample {
   };
 }
 
-let cache: Record<string, PlotExample> | null = null;
+let cache: Record<string, PlotExample[]> | null = null;
 
-export function plotExample(plotType: string): PlotExample | null {
+export function plotExamples(plotType: string): PlotExample[] {
   if (!cache) {
     const multivariate = multivariateExample();
     cache = {
-      columns: columnsExample(),
-      grouped: groupedExample(),
-      distribution: distributionExample(),
-      paired: pairedExample(),
-      xy: xyExample(),
-      dose: doseExample(),
-      synergy: synergyExample(),
-      pca: multivariate,
-      heatmap: multivariate,
-      sets: setsExample(),
-      volcano: volcanoExample(),
+      columns: [columnsExample()],
+      grouped: [groupedExample()],
+      distribution: [distributionExample()],
+      paired: [pairedExample()],
+      xy: [xyExample()],
+      dose: [doseExample()],
+      synergy: [synergyExample(), synergyMixedExample()],
+      pca: [multivariate],
+      heatmap: [multivariate],
+      sets: [setsExample()],
+      volcano: [volcanoExample()],
     };
   }
-  return cache[plotType] ?? null;
+  return cache[plotType] ?? [];
 }

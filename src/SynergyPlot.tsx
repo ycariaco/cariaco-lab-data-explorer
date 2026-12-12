@@ -23,9 +23,13 @@ type PanelStyle = {
   pointOpacity: number;
 };
 
-const margin = { top: 34, right: 34, bottom: 70, left: 80 };
-const SYNERGY_COLOR = "#1b7f6b";
-const ANTAGONISM_COLOR = "#b4532a";
+const margin = { top: 60, right: 34, bottom: 70, left: 80 };
+const SYNERGY_COLOR = "#2f8f83";
+const ANTAGONISM_COLOR = "#c46a3b";
+// Solid pale tints are used instead of fill opacity so exports render them identically.
+const SYNERGY_TINT = "#e4f2ef";
+const ANTAGONISM_TINT = "#f9ece4";
+const BAND_TINT = "#d5d9e0";
 
 function formatValue(value: number, digits = 3) {
   if (!Number.isFinite(value)) return "—";
@@ -70,10 +74,12 @@ function PanelFrame({
   title,
   xLabel,
   yLabel,
+  subtitle,
   children,
 }: {
   style: PanelStyle;
   title: string;
+  subtitle?: React.ReactNode;
   xLabel: string;
   yLabel: string;
   children: React.ReactNode;
@@ -93,6 +99,11 @@ function PanelFrame({
       <text x={margin.left} y={20} fontSize={axisTitleFontSize + 1} fontWeight={700} fill="#111827">
         {title}
       </text>
+      {subtitle ? (
+        <text x={margin.left} y={40} fontSize={style.tickFontSize - 1} fill="#6b7280">
+          {subtitle}
+        </text>
+      ) : null}
       {children}
       <text
         x={(margin.left + width - margin.right) / 2}
@@ -169,7 +180,7 @@ function DoseEffectPanel({
       })
       .join(" ");
   })();
-  const legendX = width - margin.right - 170;
+  const legendX = margin.left + 14;
   const legendEntries = [
     ...arms.map((arm) => ({ label: arm.name, color: arm.color, dashed: false })),
     { label: "Bliss expected (mixture)", color: "#111827", dashed: true },
@@ -213,7 +224,7 @@ function DoseEffectPanel({
       ))}
       {expectedCurve ? <path d={expectedCurve} fill="none" stroke="#111827" strokeWidth={1.8} strokeDasharray="6 5" /> : null}
       {legendEntries.map((entry, index) => (
-        <g key={entry.label} transform={`translate(${legendX} ${height - margin.bottom - 14 - (legendEntries.length - 1 - index) * 18})`}>
+        <g key={entry.label} transform={`translate(${legendX} ${margin.top + 14 + index * 18})`}>
           <line x1={0} x2={22} y1={0} y2={0} stroke={entry.color} strokeWidth={2.4} strokeDasharray={entry.dashed ? "6 4" : undefined} />
           <text x={28} y={0} dominantBaseline="central" fontSize={tickFontSize - 1} fill="#374151">{entry.label}</text>
         </g>
@@ -253,10 +264,16 @@ function CombinationIndexPanel({
     : "";
   const linePath = rows.map((row, index) => `${index ? "L" : "M"}${x(row.fa)},${y(clampLog(row.ci))}`).join(" ");
   return (
-    <PanelFrame style={style} title="Combination index (Loewe) vs effect level" xLabel="Fraction affected (Fa)" yLabel="Combination index (CI, log scale)">
+    <PanelFrame
+      style={style}
+      title="Combination index (Loewe) vs effect level"
+      xLabel="Fraction affected (Fa)"
+      yLabel="Combination index (CI, log scale)"
+      subtitle="Open markers: beyond the tested dose range. Grey band: 95% bootstrap interval."
+    >
+      <rect x={margin.left} y={y(0)} width={width - margin.left - margin.right} height={Math.max(0, y(clampedMin) - y(0))} fill={SYNERGY_TINT} />
+      <rect x={margin.left} y={y(clampedMax)} width={width - margin.left - margin.right} height={Math.max(0, y(0) - y(clampedMax))} fill={ANTAGONISM_TINT} />
       <Axes style={style} />
-      <rect x={margin.left} y={y(0)} width={width - margin.left - margin.right} height={Math.max(0, y(clampedMin) - y(0))} fill={SYNERGY_COLOR} fillOpacity={0.05} />
-      <rect x={margin.left} y={y(clampedMax)} width={width - margin.left - margin.right} height={Math.max(0, y(0) - y(clampedMax))} fill={ANTAGONISM_COLOR} fillOpacity={0.05} />
       {yTicks.map((tick) => (
         <g key={`y-${tick}`}>
           <line x1={margin.left - 5} x2={margin.left} y1={y(Math.log10(tick))} y2={y(Math.log10(tick))} stroke="#111827" />
@@ -270,7 +287,7 @@ function CombinationIndexPanel({
         </g>
       ))}
       <line x1={margin.left} x2={width - margin.right} y1={y(0)} y2={y(0)} stroke="#111827" strokeDasharray="6 4" />
-      {bandPath ? <path d={bandPath} fill="#6b7280" fillOpacity={0.18} /> : null}
+      {bandPath ? <path d={bandPath} fill={BAND_TINT} /> : null}
       <line x1={x(selectedFa)} x2={x(selectedFa)} y1={margin.top} y2={height - margin.bottom} stroke="#9ca3af" strokeDasharray="2 4" />
       <path d={linePath} fill="none" stroke="#111827" strokeWidth={2.2} />
       {rows.map((row) => (
@@ -288,7 +305,6 @@ function CombinationIndexPanel({
       ))}
       <text x={width - margin.right - 6} y={y(0) - 8} textAnchor="end" fontSize={tickFontSize - 1} fill={ANTAGONISM_COLOR} fontWeight={700}>Antagonism (CI &gt; 1)</text>
       <text x={width - margin.right - 6} y={y(0) + 16} textAnchor="end" fontSize={tickFontSize - 1} fill={SYNERGY_COLOR} fontWeight={700}>Synergy (CI &lt; 1)</text>
-      <text x={margin.left + 6} y={height - margin.bottom - 8} fontSize={tickFontSize - 2} fill="#6b7280">Open markers: beyond the tested dose range. Band: 95% bootstrap interval.</text>
     </PanelFrame>
   );
 }
@@ -306,7 +322,20 @@ function BlissPanel({ result, style, doseLabel }: { result: SynergyResult; style
   const rotate = Math.max(...labels.map((label) => label.length), 0) * tickFontSize * 0.6 + 8 > slot;
   const ticks = niceTicks(lowest - pad, highest + pad, 5);
   return (
-    <PanelFrame style={style} title="Excess over Bliss independence" xLabel={`Total mixture dose (${doseLabel})`} yLabel="Observed − expected effect">
+    <PanelFrame
+      style={style}
+      title="Excess over Bliss independence"
+      xLabel={`Total mixture dose (${doseLabel})`}
+      yLabel="Observed − expected effect"
+      subtitle={
+        <>
+          <tspan fill={SYNERGY_COLOR} fontWeight={700}>Above 0: synergy</tspan>
+          {"  ·  "}
+          <tspan fill={ANTAGONISM_COLOR} fontWeight={700}>Below 0: antagonism</tspan>
+          {"  ·  bars show 95% bootstrap intervals"}
+        </>
+      }
+    >
       <Axes style={style} />
       {ticks.map((tick) => (
         <g key={`y-${tick}`}>
@@ -329,7 +358,6 @@ function BlissPanel({ result, style, doseLabel }: { result: SynergyResult; style
               width={barWidth}
               height={Math.abs(y(row.delta) - y(0))}
               fill={color}
-              fillOpacity={0.8}
             >
               <title>{`Dose ${formatValue(row.dose)}: observed ${formatValue(row.observed)}, Bliss expected ${formatValue(row.expected)}, difference ${formatValue(row.delta)} (95% interval ${formatValue(row.lo)} to ${formatValue(row.hi)}), n=${row.n}`}</title>
             </rect>
@@ -353,8 +381,6 @@ function BlissPanel({ result, style, doseLabel }: { result: SynergyResult; style
           </g>
         );
       })}
-      <text x={width - margin.right - 6} y={margin.top + 12} textAnchor="end" fontSize={tickFontSize - 1} fill={SYNERGY_COLOR} fontWeight={700}>Above 0: more effect than independence (synergy)</text>
-      <text x={width - margin.right - 6} y={margin.top + 28} textAnchor="end" fontSize={tickFontSize - 1} fill={ANTAGONISM_COLOR} fontWeight={700}>Below 0: less effect (antagonism)</text>
     </PanelFrame>
   );
 }
@@ -387,9 +413,11 @@ function IsobolePanel({
     <PanelFrame
       style={style}
       title={`Isobologram at Fa = ${row.fa}`}
+      subtitle="Below the line (shaded): synergy. Dashed line: the mixture's dose ratio."
       xLabel={`${first.name} dose (${doseLabel})`}
       yLabel={`${second.name} dose (${doseLabel})`}
     >
+      <path d={`M${x(0)},${y(0)} L${x(doseA)},${y(0)} L${x(0)},${y(doseB)} Z`} fill={SYNERGY_TINT} />
       <Axes style={style} />
       {ticks.map((tick) => (
         <g key={tick}>
@@ -399,14 +427,12 @@ function IsobolePanel({
           <text x={margin.left - 9} y={y(tick)} textAnchor="end" dominantBaseline="central" fontSize={tickFontSize} fill="#374151">{formatValue(tick, 3)}</text>
         </g>
       ))}
-      <path d={`M${x(0)},${y(0)} L${x(doseA)},${y(0)} L${x(0)},${y(doseB)} Z`} fill={SYNERGY_COLOR} fillOpacity={0.07} />
       <line x1={x(doseA)} x2={x(0)} y1={y(0)} y2={y(doseB)} stroke="#111827" strokeWidth={2} />
       <line x1={x(0)} x2={x(limit)} y1={y(0)} y2={y((limit * second.share) / first.share)} stroke="#9ca3af" strokeDasharray="4 4" />
       <circle cx={x(mixA)} cy={y(mixB)} r={Math.max(5, pointSize * 0.8)} fill={mixA / doseA + mixB / doseB < 1 ? SYNERGY_COLOR : ANTAGONISM_COLOR} stroke="#ffffff" strokeWidth={1.5}>
         <title>{`Mixture dose giving Fa ${row.fa}: ${formatValue(row.mixtureDose)} total (${first.name} ${formatValue(mixA)}, ${second.name} ${formatValue(mixB)}); CI ${formatValue(row.ci)}`}</title>
       </circle>
       <text x={x(mixA) + 10} y={y(mixB) - 8} fontSize={tickFontSize} fill="#111827">Mixture (CI {formatValue(row.ci, 2)})</text>
-      <text x={margin.left + 8} y={margin.top + 14} fontSize={tickFontSize - 1} fill={SYNERGY_COLOR} fontWeight={700}>Points below the line: synergy</text>
     </PanelFrame>
   );
 }
