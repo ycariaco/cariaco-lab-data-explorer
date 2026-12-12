@@ -3106,23 +3106,34 @@ export default function Home() {
   }, [synergyData]);
   const synergyArms: SynergyArm[] = useMemo(() => {
     if (!synergyData || "error" in synergyData || "error" in synergyData.result) return [];
-    const result = synergyData.result as SynergyResult;
-    return [
-      ...result.agents.map((agent, index) => ({
-        name: agent.name,
-        kind: "agent" as const,
+    const arms: SynergyArm[] = [];
+    const seen = new Set<string>();
+    // Every single metal that appears in any mixture, then every mixture.
+    synergyData.all.forEach((entry) => {
+      if ("error" in entry.result) return;
+      (entry.result as SynergyResult).agents.forEach((agent) => {
+        if (seen.has(agent.name)) return;
+        seen.add(agent.name);
+        arms.push({
+          name: agent.name,
+          kind: "agent",
+          color: "",
+          points: entry.agents.find((item) => item.name === agent.name)?.points ?? [],
+          fit: agent.fit,
+        });
+      });
+    });
+    synergyData.all.forEach((entry) => {
+      if ("error" in entry.result) return;
+      arms.push({
+        name: `${entry.level} (mixture)`,
+        kind: "mixture",
         color: "",
-        points: synergyData.agents.find((entry) => entry.name === agent.name)?.points ?? [],
-        fit: agent.fit,
-      })),
-      {
-        name: `${result.mixture.name} (mixture)`,
-        kind: "mixture" as const,
-        color: "",
-        points: synergyData.mixturePoints,
-        fit: result.mixture.fit,
-      },
-    ];
+        points: entry.mixturePoints,
+        fit: (entry.result as SynergyResult).mixture.fit,
+      });
+    });
+    return arms;
   }, [synergyData]);
 
   const doseZeroCount = useMemo(
