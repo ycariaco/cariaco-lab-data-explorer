@@ -1,6 +1,10 @@
 import {
+  attributeInteraction,
   faAtDose,
+  interactionStatus,
   interpretCombinationIndex,
+  nearestCiRow,
+  type InteractionStatus,
   type MedianEffectFit,
   type SynergyPoint,
   type SynergyResult,
@@ -577,6 +581,199 @@ export function SynergyReport({
       <div className="rounded-lg bg-muted/50 px-3 py-2 text-[11px] leading-relaxed text-muted-foreground">
         <p><strong className="text-foreground">Method.</strong> Each arm is fitted with the median-effect equation, Fa/(1−Fa) = (D/Dm)^m. For a fixed-ratio mixture the combination index at effect level Fa is CI = Σ pᵢ·Dmix / Dxᵢ, where Dmix is the total mixture dose that gives Fa, pᵢ is the share of agent i in the mixture and Dxᵢ is the dose of agent i alone that gives the same Fa (Loewe additivity; Chou–Talalay). Bliss expected effect is 1 − Π(1 − Faᵢ(pᵢ·D)). Intervals are percentile bootstrap intervals ({result.usableIterations} of {result.iterations} resamples, stratified by arm and dose).</p>
         <p className="mt-1"><strong className="text-foreground">Cautions.</strong> In simulations with 3 replicates at 7 doses the bootstrap flagged truly additive mixtures about 15% of the time (nominal 5%), so treat borderline intervals as exploratory. CI at effect levels outside the tested range is extrapolated. Both models assume that each metal's dose–response curve is well described by the median-effect equation. Doses must share one unit and every arm needs a partial-effect range. Results are not a substitute for a pre-specified analysis plan.</p>
+      </div>
+    </div>
+  );
+}
+
+export type SynergyAnalysis = { name: string; metals: string[]; result: SynergyResult };
+
+const STATUS_STYLE: Record<InteractionStatus, { label: string; color: string; background: string }> = {
+  synergy: { label: "synergy", color: SYNERGY_COLOR, background: SYNERGY_TINT },
+  antagonism: { label: "antagonism", color: ANTAGONISM_COLOR, background: ANTAGONISM_TINT },
+  additive: { label: "additive", color: "#4b5563", background: "#f3f4f6" },
+  unknown: { label: "not estimable", color: "#4b5563", background: "#f3f4f6" },
+};
+
+function joinNames(names: string[]) {
+  if (names.length <= 1) return names.join("");
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+export function SynergyOverview({
+  analyses,
+  selectedFa,
+}: {
+  analyses: SynergyAnalysis[];
+  selectedFa: number;
+}) {
+  const levels = [0.25, 0.5, 0.75, 0.9];
+  const rowAt = (analysis: SynergyAnalysis, fa: number) =>
+    analysis.result.ci.find((row) => Math.abs(row.fa - fa) < 1e-9);
+  const atSelected = analyses.map((analysis) => {
+    const row = nearestCiRow(analysis.result, selectedFa);
+    return { analysis, row, status: interactionStatus(row) };
+  });
+  const attribution = attributeInteraction(
+    atSelected.map(({ analysis, row, status }) => ({
+      name: analysis.name,
+      metals: analysis.metals,
+      status,
+      ci: row.ci,
+    })),
+  );
+  const metals = [...new Set(analyses.flatMap((analysis) => analysis.metals))];
+  const faLabel = atSelected[0]?.row.fa ?? selectedFa;
+  const nonAntagonistic = [...attribution.synergistic, ...attribution.additive];
+
+  let headline: string;
+  if (!attribution.antagonistic.length) {
+    headline = attribution.synergistic.length
+      ? `At Fa = ${faLabel} no mixture is antagonistic. Synergy: ${joinNames(attribution.synergistic)}.`
+      : `At Fa = ${faLabel} no mixture is clearly synergistic or antagonistic.`;
+  } else if (analyses.length < 2) {
+    headline = `At Fa = ${faLabel}, ${attribution.antagonistic[0]} is antagonistic, but only one mixture was supplied, so the data cannot say which metal is responsible. Add the pairwise combinations (for example every two-metal mixture) to find out.`;
+  } else if (attribution.exclusive.length) {
+    headline = `At Fa = ${faLabel}, antagonism appears in ${joinNames(attribution.antagonistic)}. ${joinNames(attribution.exclusive)} ${attribution.exclusive.length === 1 ? "is" : "are"} in every antagonistic mixture and in none of the others${nonAntagonistic.length ? ` (${joinNames(nonAntagonistic)})` : ""}, so ${attribution.exclusive.length === 1 ? "it is" : "they are"} the most likely ${attribution.exclusive.length === 1 ? "driver" : "drivers"}.`;
+  } else if (attribution.common.length) {
+    headline = `At Fa = ${faLabel}, antagonism appears in ${joinNames(attribution.antagonistic)}. ${joinNames(attribution.common)} ${attribution.common.length === 1 ? "is" : "are"} in all of them, but also in non-antagonistic mixtures (${joinNames(nonAntagonistic)}), so this design cannot single out one metal.`;
+  } else {
+    headline = `At Fa = ${faLabel}, antagonism appears in ${joinNames(attribution.antagonistic)}, but these mixtures share no single metal.`;
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="rounded-lg border bg-muted/30 px-4 py-3 text-sm leading-relaxed">
+        <p className="text-[11px] font-bold uppercase tracking-[0.12em] text-muted-foreground">
+          Which metal drives the interaction?
+        </p>
+        <p className="mt-1">{headline}</p>
+        <p className="mt-2 text-[11px] text-muted-foreground">
+          A mixture alone cannot separate its metals. This reading compares which metals the
+          synergistic, additive and antagonistic mixtures contain. It points to a candidate and
+          needs confirmation with further combinations.
+        </p>
+      </div>
+
+      <div className="grid gap-5 xl:grid-cols-2">
+        <div className="overflow-x-auto rounded-lg border">
+          <table className="w-full text-xs">
+            <caption className="px-3 py-2 text-left font-semibold">
+              Interaction by mixture (combination index, 95% interval)
+            </caption>
+            <thead className="bg-muted/60 text-left">
+              <tr>
+                <th className="px-3 py-1.5">Mixture</th>
+                {levels.map((fa) => (
+                  <th key={fa} className="px-3 py-1.5">Fa {fa}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {analyses.map((analysis) => (
+                <tr key={analysis.name} className="border-t">
+                  <td className="px-3 py-1.5 font-medium">{analysis.name}</td>
+                  {levels.map((fa) => {
+                    const row = rowAt(analysis, fa);
+                    const style = STATUS_STYLE[interactionStatus(row)];
+                    return (
+                      <td key={fa} className="px-3 py-1.5" style={{ background: style.background }}>
+                        <span className="font-medium" style={{ color: style.color }}>
+                          {row ? formatValue(row.ci, 2) : "—"}
+                          {row?.extrapolated ? "*" : ""}
+                        </span>{" "}
+                        <span className="text-muted-foreground">
+                          ({row ? `${formatValue(row.lo, 2)}–${formatValue(row.hi, 2)}` : "—"})
+                        </span>
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="px-3 pb-2 text-[11px] text-muted-foreground">
+            Green: interval entirely below 1 (synergy). Orange: entirely above 1 (antagonism). Grey:
+            interval includes 1. * extrapolated beyond the tested doses.
+          </p>
+        </div>
+
+        <div className="overflow-x-auto rounded-lg border">
+          <table className="w-full text-xs">
+            <caption className="px-3 py-2 text-left font-semibold">
+              Each metal's share of the combination index at Fa = {faLabel} (the parts add up to CI)
+            </caption>
+            <thead className="bg-muted/60 text-left">
+              <tr>
+                <th className="px-3 py-1.5">Mixture</th>
+                {metals.map((metal) => (
+                  <th key={metal} className="px-3 py-1.5">{metal}</th>
+                ))}
+                <th className="px-3 py-1.5">CI</th>
+              </tr>
+            </thead>
+            <tbody>
+              {atSelected.map(({ analysis, row, status }) => (
+                <tr key={analysis.name} className="border-t">
+                  <td className="px-3 py-1.5 font-medium">{analysis.name}</td>
+                  {metals.map((metal) => {
+                    const index = analysis.result.agents.findIndex((agent) => agent.name === metal);
+                    if (index < 0) return <td key={metal} className="px-3 py-1.5 text-muted-foreground">—</td>;
+                    const part = (analysis.result.agents[index].share * row.mixtureDose) / row.agentDoses[index];
+                    const width = Math.min(100, (part / Math.max(row.ci, 1e-9)) * 100);
+                    return (
+                      <td key={metal} className="px-3 py-1.5">
+                        <div className="flex items-center gap-2">
+                          <span className="w-9">{formatValue(part, 2)}</span>
+                          <span className="block h-2 rounded bg-slate-300" style={{ width: `${Math.max(4, width * 0.5)}px` }} />
+                        </div>
+                      </td>
+                    );
+                  })}
+                  <td className="px-3 py-1.5 font-medium" style={{ color: STATUS_STYLE[status].color }}>
+                    {formatValue(row.ci, 2)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="px-3 pb-2 text-[11px] text-muted-foreground">
+            A part is that metal's dose in the mixture divided by the dose of the metal alone that
+            gives the same effect. A large part means the metal contributes most of the combined
+            burden, not necessarily that it causes the antagonism.
+          </p>
+        </div>
+      </div>
+
+      <div className="overflow-x-auto rounded-lg border">
+        <table className="w-full text-xs">
+          <caption className="px-3 py-2 text-left font-semibold">
+            Metals across mixtures at Fa = {faLabel}
+          </caption>
+          <thead className="bg-muted/60 text-left">
+            <tr>
+              <th className="px-3 py-1.5">Metal</th>
+              <th className="px-3 py-1.5">Mixtures containing it</th>
+              <th className="px-3 py-1.5">Antagonistic</th>
+              <th className="px-3 py-1.5">Synergistic</th>
+              <th className="px-3 py-1.5">Average CI of those mixtures</th>
+            </tr>
+          </thead>
+          <tbody>
+            {attribution.metals.map((entry) => (
+              <tr key={entry.metal} className="border-t">
+                <td className="px-3 py-1.5 font-medium">{entry.metal}</td>
+                <td className="px-3 py-1.5">{entry.mixtures}</td>
+                <td className="px-3 py-1.5">{entry.antagonistic}</td>
+                <td className="px-3 py-1.5">{entry.synergistic}</td>
+                <td className="px-3 py-1.5">{formatValue(10 ** entry.meanLogCi, 2)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <p className="px-3 pb-2 text-[11px] text-muted-foreground">
+          Geometric mean of the CI over the mixtures that contain the metal.
+        </p>
       </div>
     </div>
   );
