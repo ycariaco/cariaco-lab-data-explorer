@@ -44,6 +44,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
+import { DataGrid } from "./DataGrid";
 import {
   AnovaEffect,
   NormalityEngine,
@@ -3459,21 +3460,11 @@ export default function Home() {
                 onClick={() => setShowDataEditor((current) => !current)}
               >
                 <ClipboardPaste aria-hidden="true" />
-                {showDataEditor ? "Hide data editor" : "Paste or type data"}
+                {showDataEditor ? "Hide data table" : "Enter data in a table"}
               </Button>
               {showDataEditor ? (
-                <div className="space-y-2 rounded-lg border bg-muted/30 p-2.5">
-                  <p className="text-[11px] leading-relaxed text-muted-foreground">
-                    Paste directly from Excel or Google Sheets, including the header row. Plots and
-                    results update with every edit.
-                  </p>
-                  <Textarea
-                    aria-label="Live tabular data editor"
-                    className="min-h-56 resize-y bg-white font-mono text-[11px] leading-5"
-                    spellCheck={false}
-                    value={dataText}
-                    onChange={(event) => handleDataText(event.target.value)}
-                  />
+                <div className="rounded-lg border bg-muted/30 p-2.5">
+                  <DataGrid text={dataText} onTextChange={handleDataText} />
                 </div>
               ) : null}
               <details className="group rounded-lg border border-primary/15 bg-primary/[0.025]">
