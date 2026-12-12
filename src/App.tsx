@@ -44,7 +44,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
-import { DataGrid } from "./DataGrid";
+import { DataGrid, SAVED_DATA_KEY } from "./DataGrid";
 import {
   AnovaEffect,
   NormalityEngine,
@@ -3057,7 +3057,32 @@ export default function Home() {
     textAnchor: "middle" as const,
   };
 
+  // Restore data typed or pasted into the grid before the last refresh.
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(SAVED_DATA_KEY);
+      if (saved) handleDataText(saved);
+    } catch {
+      // Storage may be unavailable; start from the example data.
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (fileName !== "Live pasted data") return;
+    try {
+      localStorage.setItem(SAVED_DATA_KEY, dataText);
+    } catch {
+      // Storage full or blocked: the data simply is not saved.
+    }
+  }, [dataText, fileName]);
+
   function updateDataset(nextRows: DataRow[], nextName: string, syncEditor = true) {
+    try {
+      localStorage.removeItem(SAVED_DATA_KEY);
+    } catch {
+      // Ignore storage errors.
+    }
     const nextNumbers = numericColumns(nextRows);
     const nextCategories = categoricalColumns(nextRows);
     const nextColumns = Object.keys(nextRows[0] ?? {});
