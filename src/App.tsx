@@ -3042,6 +3042,15 @@ export default function Home() {
     strokeWidth: Math.max(0.75, axisLineWidth),
   };
   const tickStyle = { fontSize: tickFontSize, fill: "#374151" };
+  // Category labels that would overlap are rotated 45° and the axis is given more room.
+  function categoryAxisFit(labels: string[]) {
+    const longest = Math.max(0, ...labels.map((label) => label.length));
+    const labelWidth = longest * tickFontSize * 0.6 + 8;
+    const slot = (plotWidth - 24 - 24 - 72) / Math.max(labels.length, 1);
+    if (labelWidth <= slot) return { rotate: false, height: 30, extraBottom: 0 };
+    const drop = Math.ceil(longest * tickFontSize * 0.6 * Math.SQRT1_2) + 14;
+    return { rotate: true, height: drop + 12, extraBottom: Math.max(0, drop - 14) };
+  }
   const axisLabelStyle = {
     fontSize: axisTitleFontSize,
     fill: "#111827",
@@ -4738,7 +4747,7 @@ export default function Home() {
                               ? 92
                               : 22,
                           right: 24,
-                          bottom: 52,
+                          bottom: 52 + categoryAxisFit(summaries.map((entry) => String(entry.group))).extraBottom,
                           left: 24,
                         }}
                       >
@@ -4747,6 +4756,9 @@ export default function Home() {
                         dataKey="group"
                         allowDuplicatedCategory={false}
                         interval={0}
+                        height={categoryAxisFit(summaries.map((entry) => String(entry.group))).height}
+                        angle={categoryAxisFit(summaries.map((entry) => String(entry.group))).rotate ? -45 : 0}
+                        textAnchor={categoryAxisFit(summaries.map((entry) => String(entry.group))).rotate ? "end" : "middle"}
                         tick={tickStyle}
                         axisLine={axisLineStyle}
                         tickLine={tickLineStyle}
@@ -4869,7 +4881,7 @@ export default function Home() {
                                 ? 100
                                 : 22,
                             right: 24,
-                            bottom: 52,
+                            bottom: 52 + categoryAxisFit(groupedChartData.map((entry) => String(entry.group))).extraBottom,
                             left: 24,
                           }}
                         >
@@ -4878,6 +4890,9 @@ export default function Home() {
                           dataKey="group"
                           allowDuplicatedCategory={false}
                           interval={0}
+                          height={categoryAxisFit(groupedChartData.map((entry) => String(entry.group))).height}
+                          angle={categoryAxisFit(groupedChartData.map((entry) => String(entry.group))).rotate ? -45 : 0}
+                          textAnchor={categoryAxisFit(groupedChartData.map((entry) => String(entry.group))).rotate ? "end" : "middle"}
                           tick={tickStyle}
                           axisLine={axisLineStyle}
                           tickLine={tickLineStyle}
