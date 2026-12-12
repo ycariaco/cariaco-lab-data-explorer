@@ -1860,7 +1860,7 @@ function ComparisonOverlay({
       {visible.map((comparison, index) => {
         const x1 = center(comparison.first);
         const x2 = center(comparison.second);
-        const y = 18 + index * 18;
+        const y = 18 + index * Math.max(18, fontSize + 6);
         const label = significanceLabel(comparison.adjustedP);
         return (
           <g key={comparisonKey(comparison)}>
@@ -1873,10 +1873,10 @@ function ComparisonOverlay({
               strokeLinejoin="round"
             />
             <rect
-              x={(x1 + x2) / 2 - Math.max(12, label.length * 4.3)}
-              y={y - 10}
-              width={Math.max(24, label.length * 8.6)}
-              height={14}
+              x={(x1 + x2) / 2 - Math.max(12, label.length * fontSize * 0.36)}
+              y={y - fontSize + 1}
+              width={Math.max(24, label.length * fontSize * 0.72)}
+              height={fontSize + 3}
               rx={3}
               fill="#ffffff"
             />
@@ -1884,7 +1884,7 @@ function ComparisonOverlay({
               x={(x1 + x2) / 2}
               y={y - 1}
               textAnchor="middle"
-              fontSize={Math.max(9, fontSize - 1)}
+              fontSize={fontSize}
               fontWeight={700}
               fill="#111827"
             >
@@ -1970,7 +1970,7 @@ function GroupedComparisonOverlay({
   return (
     <svg className="pointer-events-none absolute inset-x-0 top-0" width={width} height={96} aria-hidden="true">
       {visible.map(({ comparison, x1, x2 }, index) => {
-        const y = 17 + index * 16;
+        const y = 17 + index * Math.max(16, fontSize + 5);
         const label = significanceLabel(comparison.adjustedP);
         return (
           <g key={`${comparisonKey(comparison)}-${index}`}>
@@ -1983,10 +1983,10 @@ function GroupedComparisonOverlay({
               strokeLinejoin="round"
             />
             <rect
-              x={(x1 + x2) / 2 - Math.max(11, label.length * 4)}
-              y={y - 9}
-              width={Math.max(22, label.length * 8)}
-              height={13}
+              x={(x1 + x2) / 2 - Math.max(11, label.length * fontSize * 0.36)}
+              y={y - fontSize + 1}
+              width={Math.max(22, label.length * fontSize * 0.72)}
+              height={fontSize + 3}
               rx={3}
               fill="#ffffff"
             />
@@ -1994,7 +1994,7 @@ function GroupedComparisonOverlay({
               x={(x1 + x2) / 2}
               y={y - 1}
               textAnchor="middle"
-              fontSize={Math.max(8, fontSize - 2)}
+              fontSize={fontSize}
               fontWeight={700}
               fill="#111827"
             >
@@ -2070,6 +2070,7 @@ export default function Home() {
   const [axisTitleFontSize, setAxisTitleFontSize] = useState(13);
   const [tickFontSize, setTickFontSize] = useState(12);
   const [legendFontSize, setLegendFontSize] = useState(11);
+  const [starFontSize, setStarFontSize] = useState(12);
   const [axisLineWidth, setAxisLineWidth] = useState(1);
   const [plotWidth, setPlotWidth] = useState(700);
   const [plotHeight, setPlotHeight] = useState(440);
@@ -4740,6 +4741,16 @@ export default function Home() {
                       onChange={(event) => setLegendFontSize(Number(event.target.value))}
                     />
                   </label>
+                  <label className="grid gap-1.5 text-xs font-medium">
+                    Significance marks * (px)
+                    <Input
+                      type="number"
+                      min={8}
+                      max={48}
+                      value={starFontSize}
+                      onChange={(event) => setStarFontSize(Number(event.target.value))}
+                    />
+                  </label>
                   <label className="col-span-2 grid gap-1.5 text-xs font-medium">
                     Axis line thickness (px)
                     <Input
@@ -5209,7 +5220,7 @@ export default function Home() {
                         comparisons={analysis.postHoc}
                         groups={summaries.map((summary) => summary.group)}
                         width={plotWidth}
-                        fontSize={tickFontSize}
+                        fontSize={starFontSize}
                         showNonSignificant={showNonSignificantAnnotations}
                       />
                     ) : null}
@@ -5362,7 +5373,7 @@ export default function Home() {
                           groupVariable={group}
                           seriesVariable={factor2}
                           width={plotWidth}
-                          fontSize={tickFontSize}
+                          fontSize={starFontSize}
                           showNonSignificant={showNonSignificantAnnotations}
                         />
                       ) : null}
