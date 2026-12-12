@@ -46,7 +46,7 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { DataGrid, SAVED_DATA_KEY } from "./DataGrid";
 import { SynergyReport, type SynergyArm } from "./SynergyPlot";
-import { plotExample } from "./examples";
+import { plotExamples } from "./examples";
 import { analyzeSynergy, fitMedianEffect, type SynergyResult } from "../lib/synergy";
 import {
   AnovaEffect,
@@ -3425,8 +3425,8 @@ export default function Home() {
     if (fileInput.current) fileInput.current.value = "";
   }
 
-  function loadExample(type: PlotType) {
-    const example = plotExample(type);
+  function loadExample(type: PlotType, index = 0) {
+    const example = plotExamples(type)[index];
     if (!example) return;
     updateDataset(parseDelimitedText(example.text), `Example: ${example.name}`);
     setNormalizeToControl(false);
@@ -3788,19 +3788,23 @@ export default function Home() {
                   </Button>
                 ))}
               </div>
-              {plotExample(plotType) ? (
-                <div className="grid gap-1 rounded-lg border border-dashed p-2.5 text-xs">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    className="w-full justify-start"
-                    onClick={() => loadExample(plotType)}
-                  >
-                    <RefreshCcw aria-hidden="true" /> Load example data for this plot
-                  </Button>
-                  <p className="leading-relaxed text-muted-foreground">
-                    <strong>{plotExample(plotType)?.name}.</strong> {plotExample(plotType)?.description}{" "}
-                    Replaces the table with invented demonstration data.
+              {plotExamples(plotType).length ? (
+                <div className="grid gap-2 rounded-lg border border-dashed p-2.5 text-xs">
+                  {plotExamples(plotType).map((example, index) => (
+                    <div key={example.name} className="grid gap-1">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="w-full justify-start"
+                        onClick={() => loadExample(plotType, index)}
+                      >
+                        <RefreshCcw aria-hidden="true" /> Load example: {example.name}
+                      </Button>
+                      <p className="leading-relaxed text-muted-foreground">{example.description}</p>
+                    </div>
+                  ))}
+                  <p className="text-[11px] text-muted-foreground">
+                    Examples replace the table with invented demonstration data.
                   </p>
                 </div>
               ) : null}
