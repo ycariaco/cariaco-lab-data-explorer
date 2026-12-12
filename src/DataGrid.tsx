@@ -1,5 +1,5 @@
 import { ClipboardEvent, KeyboardEvent, useEffect, useRef, useState } from "react";
-import { Maximize2, Minimize2, Plus, Trash2 } from "lucide-react";
+import { Maximize2, Minimize2, Plus, Redo2, Trash2, Undo2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -7,6 +7,8 @@ import { cn } from "@/lib/utils";
 type Grid = string[][];
 type GridMode = "table" | "groups";
 
+export const SAVED_DATA_KEY = "cariaco-data-explorer:live-data";
+const HISTORY_LIMIT = 100;
 const MIN_ROWS = 14;
 const MIN_COLS = 6;
 
@@ -98,6 +100,21 @@ export function DataGrid({
   const [expanded, setExpanded] = useState(false);
   const lastEmitted = useRef(text);
   const inputs = useRef(new Map<string, HTMLInputElement>());
+  const past = useRef<Grid[]>([]);
+  const future = useRef<Grid[]>([]);
+  const lastEdit = useRef<{ key: string; time: number } | null>(null);
+  const [historySize, setHistorySize] = useState({ undo: 0, redo: 0 });
+
+  function syncHistory() {
+    setHistorySize({ undo: past.current.length, redo: future.current.length });
+  }
+
+  function resetHistory() {
+    past.current = [];
+    future.current = [];
+    lastEdit.current = null;
+    syncHistory();
+  }
 
   // Dataset replaced from outside (file upload, example data): reload the grid.
   useEffect(() => {
@@ -105,10 +122,11 @@ export function DataGrid({
       lastEmitted.current = text;
       setMode("table");
       setGrid(textToGrid(text));
+      resetHistory();
     }
   }, [text]);
 
-  function commit(next: Grid, nextMode = mode, group = groupName, value = valueName) {
+  function apply(next: Grid, nextMode = mode, group = groupName, value = valueName) {
     const padded = padGrid(next);
     setGrid(padded);
     const output =
@@ -119,8 +137,56 @@ export function DataGrid({
     }
   }
 
+  // Every user edit goes through here so it can be undone. Consecutive keystrokes in the
+  // same cell (or the same name field) within a second count as one undo step.
+  function commit(
+    next: Grid,
+    nextMode = mode,
+    group = groupName,
+    value = valueName,
+    coalesceKey?: string,
+  ) {
+    const now = Date.now();
+    const coalesce =
+      coalesceKey !== undefined &&
+      lastEdit.current?.key === coalesceKey &&
+      now - lastEdit.current.time < 1000;
+    if (!coalesce) {
+      past.current.push(grid);
+      if (past.current.length > HISTORY_LIMIT) past.current.shift();
+    }
+    future.current = [];
+    lastEdit.current = coalesceKey === undefined ? null : { key: coalesceKey, time: now };
+    syncHistory();
+    apply(next, nextMode, group, value);
+  }
+
+  function undo() {
+    const previous = past.current.pop();
+    if (!previous) return;
+    future.current.push(grid);
+    lastEdit.current = null;
+    syncHistory();
+    apply(previous);
+  }
+
+  function redo() {
+    const following = future.current.pop();
+    if (!following) return;
+    past.current.push(grid);
+    lastEdit.current = null;
+    syncHistory();
+    apply(following);
+  }
+
   function setCell(r: number, c: number, value: string) {
-    commit(grid.map((row, ri) => (ri === r ? row.map((v, ci) => (ci === c ? value : v)) : row)));
+    commit(
+      grid.map((row, ri) => (ri === r ? row.map((v, ci) => (ci === c ? value : v)) : row)),
+      mode,
+      groupName,
+      valueName,
+      `${r},${c}`,
+    );
   }
 
   function focusCell(r: number, c: number) {
@@ -182,6 +248,7 @@ export function DataGrid({
 
   function switchMode(nextMode: GridMode) {
     if (nextMode === mode) return;
+    resetHistory();
     setMode(nextMode);
     if (nextMode === "table") {
       setGrid(textToGrid(text));
@@ -204,6 +271,11 @@ export function DataGrid({
 
   function clearAll() {
     commit(padGrid([]));
+    try {
+      localStorage.removeItem(SAVED_DATA_KEY);
+    } catch {
+      // Storage may be unavailable; nothing to clear.
+    }
   }
 
   const cols = grid[0]?.length ?? MIN_COLS;
@@ -217,6 +289,16 @@ export function DataGrid({
       )}
       onKeyDown={(event) => {
         if (event.key === "Escape" && expanded) setExpanded(false);
+        const shortcut = event.metaKey || event.ctrlKey;
+        const key = event.key.toLowerCase();
+        if (shortcut && key === "z") {
+          event.preventDefault();
+          if (event.shiftKey) redo();
+          else undo();
+        } else if (shortcut && key === "y") {
+          event.preventDefault();
+          redo();
+        }
       }}
     >
       <div className="flex items-center gap-1.5">
@@ -276,7 +358,7 @@ export function DataGrid({
               value={groupName}
               onChange={(event) => {
                 setGroupName(event.target.value);
-                commit(grid, "groups", event.target.value, valueName);
+                commit(grid, "groups", event.target.value, valueName, "group-name");
               }}
             />
           </label>
@@ -287,7 +369,7 @@ export function DataGrid({
               value={valueName}
               onChange={(event) => {
                 setValueName(event.target.value);
-                commit(grid, "groups", groupName, event.target.value);
+                commit(grid, "groups", groupName, event.target.value, "value-name");
               }}
             />
           </label>
@@ -342,6 +424,24 @@ export function DataGrid({
       </div>
 
       <div className="flex flex-wrap gap-1.5">
+        <Button
+          variant="outline"
+          size="xs"
+          aria-label="Undo"
+          disabled={!historySize.undo}
+          onClick={undo}
+        >
+          <Undo2 aria-hidden="true" />
+        </Button>
+        <Button
+          variant="outline"
+          size="xs"
+          aria-label="Redo"
+          disabled={!historySize.redo}
+          onClick={redo}
+        >
+          <Redo2 aria-hidden="true" />
+        </Button>
         <Button variant="outline" size="xs" onClick={addColumn}>
           <Plus aria-hidden="true" /> Column
         </Button>
@@ -355,6 +455,10 @@ export function DataGrid({
           {cols} cols · Enter/arrows move · Tab next cell
         </span>
       </div>
+      <p className="text-[10px] text-muted-foreground">
+        Typed data is kept in this browser only, so it is still here after a refresh. Clear
+        removes it.
+      </p>
     </div>
   );
 
